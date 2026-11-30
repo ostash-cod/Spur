@@ -90,5 +90,7 @@ export function publicUser(row) {
     gps_test: row.role === 'admin' && !!row.gps_test,
     notice_version: row.notice_version ?? null,
     notice_at: row.notice_at ?? null,
+    gps_consent_version: row.gps_consent_version ?? null,
+    gps_consent_at: row.gps_consent_at ?? null,
   };
 }

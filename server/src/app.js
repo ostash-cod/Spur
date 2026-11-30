@@ -172,6 +172,19 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
     return { ok: true };
   });
 
+  // Einwilligung für die GPS-Hilfe oder ihr Widerruf (granted: false). Jede Meldung bleibt im Verlauf, der aktuelle Stand steht beim Mitarbeiter.
+  app.post('/api/me/gps-consent', { preHandler: requireUser }, async (req, reply) => {
+    const v = typeof req.body?.version === 'string' ? req.body.version.trim().slice(0, 40) : '';
+    const lang = ['de', 'uk', 'ru'].includes(req.body?.lang) ? req.body.lang : 'de';
+    if (!v || typeof req.body?.granted !== 'boolean') return reply.code(400).send({ error: 'Angaben fehlen' });
+    const now = Date.now();
+    const at = Number.isFinite(req.body?.at) && req.body.at > 0 && req.body.at <= now + 60000 ? req.body.at : now;
+    const granted = req.body.granted;
+    db.prepare('INSERT INTO gps_consents (user_id, version, lang, granted, at, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(req.user.id, v, lang, granted ? 1 : 0, at, now);
+    db.prepare('UPDATE users SET gps_consent_version = ?, gps_consent_at = ? WHERE id = ?').run(granted ? v : null, granted ? at : null, req.user.id);
+    return { ok: true };
+  });
+
   // --- Mitarbeiter (nur Chef) ---
   app.get('/api/users', { preHandler: requireAdmin }, async () =>
     db.prepare('SELECT * FROM users ORDER BY role, name').all().map(publicUser),

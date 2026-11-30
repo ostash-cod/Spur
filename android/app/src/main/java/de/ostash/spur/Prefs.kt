@@ -27,7 +27,7 @@ object Prefs {
     fun isAdmin(c: Context): Boolean = sp(c).getBoolean("admin", false)
     fun setAdmin(c: Context, admin: Boolean) { sp(c).edit().putBoolean("admin", admin).apply() }
     /** GPS-Hilfe: freiwillig. Standard: aus für Mitarbeiter, an für den Chef (eigene Daten). Jeder stellt es am eigenen Handy ein. */
-    fun gpsHelp(c: Context): Boolean = sp(c).getBoolean("gps_help", isAdmin(c))
+    fun gpsHelp(c: Context): Boolean = sp(c).getBoolean("gps_help", isAdmin(c)) && (isAdmin(c) || gpsConsentOk(c))
     fun setGpsHelp(c: Context, on: Boolean) { sp(c).edit().putBoolean("gps_help", on).apply() }
     /** Nur Chef-Handy: Tag sofort zum Server schicken (zum Testen). Sonst erst nach "Tag abgeben". */
     fun liveSync(c: Context): Boolean = sp(c).getBoolean("live_sync", isAdmin(c))
@@ -45,7 +45,7 @@ object Prefs {
     fun pointsHours(c: Context): Int = sp(c).getInt("points_hours", 48)
     fun setPointsHours(c: Context, v: Int) { sp(c).edit().putInt("points_hours", v.coerceIn(24, 168)).apply() }
     // --- Datenschutzhinweis: Bestätigung mit Haken beim ersten Start ---
-    const val NOTICE_VERSION = "art13-1"
+    const val NOTICE_VERSION = "art13-2"
     fun noticeOk(c: Context): Boolean = sp(c).getString("notice_version", null) == NOTICE_VERSION
     fun noticeSent(c: Context): Boolean = sp(c).getBoolean("notice_sent", false)
     fun noticeLang(c: Context): String = sp(c).getString("notice_lang", "de") ?: "de"
@@ -54,6 +54,20 @@ object Prefs {
         sp(c).edit().putString("notice_version", NOTICE_VERSION).putString("notice_lang", lang).putLong("notice_at", at).putBoolean("notice_sent", sent).apply()
     }
     fun setNoticeSent(c: Context) { sp(c).edit().putBoolean("notice_sent", true).apply() }
+
+    // --- Einwilligung für die GPS-Hilfe (Mitarbeiter): ohne sie bleibt die GPS-Hilfe aus ---
+    const val CONSENT_VERSION = "gps-1"
+    fun gpsConsentOk(c: Context): Boolean = sp(c).getString("gps_consent_version", null) == CONSENT_VERSION
+    /** Einwilligung oder Widerruf merken und zum Senden vormerken (geht zum Server, sobald Internet da ist). */
+    fun setGpsConsent(c: Context, granted: Boolean, lang: String, at: Long) {
+        val q = org.json.JSONArray(sp(c).getString("gps_consent_queue", "[]"))
+        q.put(org.json.JSONObject().put("version", CONSENT_VERSION).put("lang", lang).put("granted", granted).put("at", at))
+        val e = sp(c).edit().putString("gps_consent_queue", q.toString())
+        if (granted) e.putString("gps_consent_version", CONSENT_VERSION) else e.remove("gps_consent_version")
+        e.apply()
+    }
+    fun gpsConsentQueue(c: Context): org.json.JSONArray = org.json.JSONArray(sp(c).getString("gps_consent_queue", "[]"))
+    fun setGpsConsentQueue(c: Context, q: org.json.JSONArray) { sp(c).edit().putString("gps_consent_queue", q.toString()).apply() }
 
     fun lastSync(c: Context): Long = sp(c).getLong("last_sync", 0L)
 

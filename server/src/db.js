@@ -242,6 +242,18 @@ export function openDb(path = ':memory:') {
   if (!hasColumn('users', 'notice_version')) db.exec('ALTER TABLE users ADD COLUMN notice_version TEXT');
   if (!hasColumn('users', 'notice_at')) db.exec('ALTER TABLE users ADD COLUMN notice_at INTEGER');
   if (!hasColumn('users', 'notice_lang')) db.exec('ALTER TABLE users ADD COLUMN notice_lang TEXT');
+  // Einwilligung für die GPS-Hilfe (freiwillig, widerrufbar). Aktueller Stand in users, jede Abgabe und jeder Widerruf zusätzlich im Verlauf.
+  if (!hasColumn('users', 'gps_consent_version')) db.exec('ALTER TABLE users ADD COLUMN gps_consent_version TEXT');
+  if (!hasColumn('users', 'gps_consent_at')) db.exec('ALTER TABLE users ADD COLUMN gps_consent_at INTEGER');
+  db.exec(`CREATE TABLE IF NOT EXISTS gps_consents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    version TEXT NOT NULL,
+    lang TEXT,
+    granted INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`);
   if (!hasColumn('users', 'gps_test')) db.exec('ALTER TABLE users ADD COLUMN gps_test INTEGER NOT NULL DEFAULT 0');
   const insert = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {

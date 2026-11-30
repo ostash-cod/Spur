@@ -502,6 +502,27 @@ test('Datenschutzhinweis: Bestätigung in der App wird gespeichert und dem Chef 
   assert.ok(m.notice_at > 0);
 });
 
+test('GPS-Einwilligung: wird gespeichert, kann widerrufen werden, Verlauf bleibt', async () => {
+  const db2 = openDb(':memory:');
+  const a = createUser(db2, { name: 'Chef', role: 'admin' });
+  const w = createUser(db2, { name: 'Misha' });
+  const app2 = await buildApp({ db: db2 });
+  const tok = async (c) => (await app2.inject({ method: 'POST', url: '/api/login', payload: { code: c } })).json().token;
+  const at = await tok(a.code), wt = await tok(w.code);
+  const auth = (t) => ({ authorization: `Bearer ${t}` });
+  assert.equal((await app2.inject({ method: 'POST', url: '/api/me/gps-consent', headers: auth(wt), payload: { version: 'gps-1' } })).statusCode, 400);
+  assert.equal((await app2.inject({ method: 'POST', url: '/api/me/gps-consent', headers: auth(wt), payload: { version: 'gps-1', lang: 'ru', granted: true, at: 1700000000000 } })).statusCode, 200);
+  let m = (await app2.inject({ url: '/api/users', headers: auth(at) })).json().find((u) => u.name === 'Misha');
+  assert.equal(m.gps_consent_version, 'gps-1');
+  assert.equal(m.gps_consent_at, 1700000000000);
+  assert.equal((await app2.inject({ method: 'POST', url: '/api/me/gps-consent', headers: auth(wt), payload: { version: 'gps-1', granted: false } })).statusCode, 200);
+  m = (await app2.inject({ url: '/api/users', headers: auth(at) })).json().find((u) => u.name === 'Misha');
+  assert.equal(m.gps_consent_version, null);
+  const rows = db2.prepare('SELECT granted, lang FROM gps_consents WHERE user_id = ? ORDER BY id').all(w.id);
+  assert.deepEqual(rows.map((r) => r.granted), [1, 0]);
+  assert.equal(rows[0].lang, 'ru');
+});
+
 test('Zettel zieht mit: Änderung am Abschnitt ändert den abgegebenen Zettel, Original lässt sich wiederherstellen', async () => {
   const db2 = openDb(':memory:');
   const a = createUser(db2, { name: 'Chef', role: 'admin' });

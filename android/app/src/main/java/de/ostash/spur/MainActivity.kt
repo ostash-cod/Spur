@@ -245,6 +245,48 @@ fun sendNotice(ctx: Context) {
     }
 }
 
+/** Schickt vorgemerkte Einwilligungen und Widerrufe zum Server, in der richtigen Reihenfolge. Bei Fehler bleibt der Rest für später. */
+fun sendConsent(ctx: Context) {
+    val token = Prefs.token(ctx) ?: return
+    var q = Prefs.gpsConsentQueue(ctx)
+    while (q.length() > 0) {
+        val o = q.getJSONObject(0)
+        val ok = runCatching { Api.post(ctx, "/api/me/gps-consent", o, token); true }.getOrDefault(false)
+        if (!ok) return
+        val rest = org.json.JSONArray()
+        for (i in 1 until q.length()) rest.put(q.get(i))
+        q = rest
+        Prefs.setGpsConsentQueue(ctx, q)
+    }
+}
+
+/** Fenster mit der Einwilligung zur GPS-Hilfe. Nur die ausdrückliche Antwort „Ja“ schaltet die GPS-Hilfe ein. */
+@Composable
+fun GpsConsentDialog(onYes: (lang: String) -> Unit, onNo: () -> Unit) {
+    val ctx = LocalContext.current
+    var lang by remember { mutableStateOf(Prefs.noticeLang(ctx)) }
+    val t = Notice.consentOf(lang)
+    AlertDialog(
+        onDismissRequest = onNo,
+        title = { Text(t.title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((code, label) in listOf("de" to "Deutsch", "uk" to "Українська", "ru" to "Русский")) {
+                        FilterChip(selected = lang == code, onClick = { lang = code }, label = { Text(label) })
+                    }
+                }
+                for (line in t.items) {
+                    Text(line.substringBefore('\n'), fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                    Text(line.substringAfter('\n', ""), fontSize = 15.sp)
+                }
+            }
+        },
+        confirmButton = { Button(onClick = { onYes(lang) }) { Text(t.yes, fontWeight = FontWeight.Bold) } },
+        dismissButton = { TextButton(onClick = onNo) { Text(t.no) } },
+    )
+}
+
 @Composable
 fun LoginScreen(onDone: () -> Unit) {
     val ctx = LocalContext.current
@@ -351,7 +393,7 @@ fun MainScreen() {
         Reminder.schedule(ctx) // Erinnerung zum Tagesbeginn
         EveningCheck.fire(ctx) // Abendfrage / automatisches Tagesende (auch nachholen, wenn das Handy aus war)
     }
-    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { sendNotice(ctx) } }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { sendNotice(ctx); sendConsent(ctx) } }
     // Chef-Status beim Start vom Server holen (wer sich früher angemeldet hat, hat ihn vielleicht nicht gespeichert).
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -1538,14 +1580,38 @@ fun SettingsScreen() {
         Text("Server: $server", color = Color(0xFF6A6F75), fontSize = 13.sp)
 
         Text("GPS-Hilfe", fontWeight = FontWeight.Bold)
+        val scope = rememberCoroutineScope()
         var gpsOn by remember { mutableStateOf(Prefs.gpsHelp(ctx)) }
+        var showConsent by remember { mutableStateOf(false) }
+        if (showConsent) {
+            GpsConsentDialog(
+                onYes = { l ->
+                    showConsent = false
+                    Prefs.setGpsConsent(ctx, true, l, System.currentTimeMillis())
+                    Prefs.setGpsHelp(ctx, true)
+                    gpsOn = true
+                    if (Db.get(ctx).openDay() != null && hasFineLocation(ctx)) runCatching { TrackingService.start(ctx) }
+                    scope.launch(Dispatchers.IO) { sendConsent(ctx) }
+                },
+                onNo = { showConsent = false },
+            )
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Die App schlägt Orte und Zeiten vor (freiwillig)", Modifier.weight(1f))
             Switch(checked = gpsOn, onCheckedChange = {
-                gpsOn = it
-                Prefs.setGpsHelp(ctx, it)
-                if (!it) runCatching { TrackingService.stop(ctx) }
-                else if (Db.get(ctx).openDay() != null && hasFineLocation(ctx)) runCatching { TrackingService.start(ctx) }
+                if (it && !Prefs.isAdmin(ctx) && !Prefs.gpsConsentOk(ctx)) {
+                    showConsent = true // erst fragen: ohne Einwilligung bleibt die GPS-Hilfe aus
+                } else {
+                    gpsOn = it
+                    Prefs.setGpsHelp(ctx, it)
+                    if (!it) {
+                        runCatching { TrackingService.stop(ctx) }
+                        if (!Prefs.isAdmin(ctx) && Prefs.gpsConsentOk(ctx)) {
+                            Prefs.setGpsConsent(ctx, false, Prefs.noticeLang(ctx), System.currentTimeMillis()) // ausschalten = Widerruf
+                            scope.launch(Dispatchers.IO) { sendConsent(ctx) }
+                        }
+                    } else if (Db.get(ctx).openDay() != null && hasFineLocation(ctx)) runCatching { TrackingService.start(ctx) }
+                }
             })
         }
         Text(
