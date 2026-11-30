@@ -255,6 +255,78 @@ fun queueSheetJson(db: Db, day: DayRow, startRaw: Long, endRaw: Long, pauseRaw: 
     if (day.endedAt != null) runCatching { db.purgeDayPoints(day.id, onlySynced = false) }
 }
 
+/**
+ * Einen Zeitraum auf dem Zettel neu belegen: Zeilen, die in den Zeitraum hineinragen, werden gekürzt oder geteilt,
+ * die neue Zeile kommt an ihren Platz. Der Tag behält Beginn und Ende (außerhalb davon wird nichts eingefügt).
+ */
+fun SnapshotStateList<SheetLine>.overwriteRange(a0: Long, b0: Long, kind: String, label: String, siteId: Long?, vehicle: String) {
+    if (isEmpty()) return
+    val a = maxOf(a0, first().from)
+    val b = minOf(b0, last().to)
+    if (b <= a) return
+    val fresh = SheetLine(kind, label, siteId, a, b, null).also { if (kind == "travel") it.vehicle = vehicle }
+    fun part(l: SheetLine, from: Long, to: Long, keepKm: Boolean) =
+        SheetLine(l.kind, l.label, l.siteId, from, to, null).also { n -> n.vehicle = l.vehicle; if (keepKm) n.km = l.km }
+    val out = mutableListOf<SheetLine>()
+    var placed = false
+    for (l in this) {
+        when {
+            l.to <= a -> out += l
+            l.from >= b -> { if (!placed) { out += fresh; placed = true }; out += l }
+            else -> {
+                if (l.from < a) out += part(l, l.from, a, keepKm = true)
+                if (!placed) { out += fresh; placed = true }
+                if (l.to > b) out += part(l, b, l.to, keepKm = l.from >= a)
+            }
+        }
+    }
+    if (!placed) out += fresh
+    clear()
+    addAll(out)
+}
+
+/** Fenster „Zeile ändern“: Zeitraum wählen und sagen, was man in dieser Zeit gemacht hat (Baustelle, Fahrt oder Pause). */
+@Composable
+fun LineEditDialog(from: Long, to: Long, minFrom: Long, maxTo: Long, siteMap: Map<Long, SiteRow>, onPick: (a: Long, b: Long, kind: String, label: String, siteId: Long?) -> Unit, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var a by remember { mutableLongStateOf(from) }
+    var b by remember { mutableLongStateOf(to) }
+    var query by remember { mutableStateOf("") }
+    val sites = remember(siteMap) { siteMap.values.sortedWith(compareBy({ it.system != null }, { it.name.lowercase() })) }
+    val shown = sites.filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
+    fun pick(kind: String, label: String, siteId: Long?) {
+        if (b <= a) { android.widget.Toast.makeText(ctx, "Das Ende liegt vor dem Beginn.", android.widget.Toast.LENGTH_SHORT).show(); return }
+        onPick(a, b, kind, label, siteId)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Zeile ändern") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Von wann bis wann?", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.OutlinedButton(onClick = { pickTime(ctx, a) { t -> a = t.coerceIn(minFrom, maxTo) } }, colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF1B1C1E)), border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFF1B1C1E))) { Text("von ${hmOf(a)}", fontWeight = FontWeight.Bold) }
+                    androidx.compose.material3.OutlinedButton(onClick = { pickTime(ctx, b) { t -> b = t.coerceIn(minFrom, maxTo) } }, colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF1B1C1E)), border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFF1B1C1E))) { Text("bis ${hmOf(b)}", fontWeight = FontWeight.Bold) }
+                }
+                Text("Was hast du in dieser Zeit gemacht?", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { pick("travel", "Fahrt", null) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF5C400), contentColor = Color(0xFF1B1C1E))) { Text("Fahrt", fontWeight = FontWeight.Bold) }
+                    Button(onClick = { pick("break", "Pause", null) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4B5159), contentColor = Color.White)) { Text("Pause", fontWeight = FontWeight.Bold) }
+                }
+                OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Baustelle suchen") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (site in shown) {
+                        Button(onClick = { pick("work", site.name, site.id) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)) { Text(site.name, maxLines = 2) }
+                    }
+                    if (shown.isEmpty()) Text("Keine Baustelle gefunden.", color = Color(0xFF6A6F75))
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
+}
+
 /** Der Zettel zum Tagesende: Abschnitte, Fahrzeug und Kilometer prüfen, Pause einstellen, abgeben. */
 @Composable
 fun SheetDialog(day: DayRow, now: Long, siteMap: Map<Long, SiteRow>, onDismiss: () -> Unit) {
@@ -276,6 +348,7 @@ fun SheetDialog(day: DayRow, now: Long, siteMap: Map<Long, SiteRow>, onDismiss: 
         }
     }
     val tick = remember { mutableStateOf(0) }
+    var editRange by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     val start = lines.firstOrNull()?.from ?: day.startedAt
     val end = lines.lastOrNull()?.to ?: (day.endedAt ?: now)
     val brk = db.segmentsOfDay(day.id).filter { it.kind == "break" && it.endedAt != null }.sumOf { it.endedAt!! - it.startedAt }
@@ -289,6 +362,19 @@ fun SheetDialog(day: DayRow, now: Long, siteMap: Map<Long, SiteRow>, onDismiss: 
     fun afterFirma(i: Int) = lines[i].kind == "travel" && i > 0 && lines[i - 1].kind != "travel" && lines[i - 1].siteId?.let { siteMap[it]?.system } in listOf("firma", "lager")
     val openQuestions = key(tick.value) { lines.indices.count { afterFirma(it) && lines[it].vehicle.isEmpty() } }
     val endQuestion = key(tick.value) { endNeedsConfirm(day.endedAt, day.startedAt, lines.lastOrNull()?.to, ZoneId.systemDefault()) }
+    editRange?.let { (ef, et) ->
+        LineEditDialog(
+            from = ef, to = et,
+            minFrom = lines.firstOrNull()?.from ?: ef, maxTo = lines.lastOrNull()?.to ?: et,
+            siteMap = siteMap,
+            onPick = { a, b, kind, label, siteId ->
+                lines.overwriteRange(a, b, kind, label, siteId, if (privateCar) "privat" else "firma")
+                tick.value++
+                editRange = null
+            },
+            onDismiss = { editRange = null },
+        )
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Zettel für den Tag") },
@@ -314,6 +400,7 @@ fun SheetDialog(day: DayRow, now: Long, siteMap: Map<Long, SiteRow>, onDismiss: 
                             androidx.compose.material3.OutlinedButton(onClick = { pickTime(ctx, l.from) { t -> lines.setBoundary(ctx, i, false, t); tick.value++ } }, colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF1B1C1E)), border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFF1B1C1E))) { Text("von ${hmOf(l.from)}", fontWeight = FontWeight.Bold) }
                             androidx.compose.material3.OutlinedButton(onClick = { pickTime(ctx, l.to) { t -> lines.setBoundary(ctx, i, true, t); tick.value++ } }, colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF1B1C1E)), border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFF1B1C1E))) { Text("bis ${hmOf(l.to)}", fontWeight = FontWeight.Bold) }
                         }
+                        TextButton(onClick = { editRange = l.from to l.to }) { Text("Baustelle oder Zeitraum ändern ▼", fontSize = 13.sp) }
                         if (l.kind == "travel" && privateCar && afterFirma(i)) {
                             Text("Womit bist du hier gefahren?", fontSize = 14.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -347,6 +434,9 @@ fun SheetDialog(day: DayRow, now: Long, siteMap: Map<Long, SiteRow>, onDismiss: 
                             )
                         }
                     }
+                }
+                if (lines.isNotEmpty()) {
+                    androidx.compose.material3.OutlinedButton(onClick = { editRange = lines.last().from to lines.last().to }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF1B1C1E)), border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFF1B1C1E))) { Text("+ Baustelle einfügen", fontWeight = FontWeight.Bold) }
                 }
                 OutlinedTextField(
                     value = pause,
