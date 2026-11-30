@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
@@ -167,13 +168,15 @@ fun VanIcon(modifier: Modifier = Modifier) {
 fun DayTimeline(blocks: List<TimelineBlock>) {
     if (blocks.isEmpty()) return
     val dpPerMin = 1.1f
+    // Bei größerer Schrift brauchen auch kurze Blöcke mehr Platz.
+    val fs = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val t0 = blocks.first().start / 3_600_000 * 3_600_000
     val tEnd = blocks.maxOf { it.end }
     val totalMin = ((tEnd - t0) / 60_000f).coerceAtLeast(60f)
     var prevBottom = -1000f
     val placed = blocks.map { b ->
         val top = maxOf((b.start - t0) / 60_000f * dpPerMin, prevBottom + 2f)
-        val h = maxOf(28f, (b.end - b.start) / 60_000f * dpPerMin - 2f)
+        val h = maxOf(28f * fs, (b.end - b.start) / 60_000f * dpPerMin - 2f)
         prevBottom = top + h
         Triple(b, top, h)
     }
@@ -181,7 +184,7 @@ fun DayTimeline(blocks: List<TimelineBlock>) {
     Box(Modifier.fillMaxWidth().height(total.dp)) {
         for ((b, top, h) in placed) {
             // Links steht die Startzeit jedes Blocks. Eine maßstabsgetreue Stundenskala stimmt nicht, weil kurze Blöcke größer gezeichnet werden und die folgenden nach unten schieben.
-            Text(hm(b.start), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4B5159), modifier = Modifier.offset(y = (top + h / 2f - 9f).dp).width(44.dp))
+            Text(hm(b.start), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4B5159), modifier = Modifier.offset(y = (top + h / 2f - 9f * fs).dp).width(52.dp), maxLines = 1, softWrap = false)
             val bg = if (b.isTravel) Gelb else Color(android.graphics.Color.parseColor(b.colorHex ?: "#B8BCC2"))
             val stripe = b.stripeHex?.let { Color(android.graphics.Color.parseColor(it)) }
             // Händler bleiben braun, auch in einer Materialfahrt (dann mit Streifen der Baustelle); Fahrten sind gelb.
@@ -189,7 +192,7 @@ fun DayTimeline(blocks: List<TimelineBlock>) {
             val fg = if (b.isTravel || (stripe != null && !b.isHaendler) || bg.luminance() > 0.5f) Dunkel else Color.White
             Row(
                 Modifier
-                    .padding(start = 48.dp)
+                    .padding(start = 56.dp)
                     .offset(y = top.dp)
                     .fillMaxWidth()
                     .height(h.dp)
@@ -220,7 +223,7 @@ fun DayTimeline(blocks: List<TimelineBlock>) {
                 }
                 Column(if (stripe != null) Modifier.background(base.copy(alpha = 0.92f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp) else Modifier) {
                     Text("${b.label} · ${dur(b.end - b.start)}" + (b.stripeText?.let { " · $it" } ?: ""), color = fg, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    if (h >= 44f) {
+                    if (h >= 44f * fs) {
                         Text(
                             "${hm(b.start)} bis ${hm(b.end)}" + (b.customer?.let { " · $it" } ?: "") + if (b.auto) " · automatisch" else "",
                             color = fg,

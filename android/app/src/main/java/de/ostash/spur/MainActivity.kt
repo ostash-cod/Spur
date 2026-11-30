@@ -113,7 +113,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = scheme) { SpurApp() }
+            // Sehr große System-Schrift sprengt sonst die Zeilen: Wir folgen der Einstellung bis 1,3-fach.
+            val dens = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(dens.density, fontScale = minOf(dens.fontScale, 1.3f)),
+            ) {
+                MaterialTheme(colorScheme = scheme) { SpurApp() }
+            }
         }
     }
 
@@ -173,7 +179,7 @@ fun WelcomeScreen(onDone: () -> Unit) {
                     }
                 }
             }
-            Button(modifier = Modifier.fillMaxWidth().height(56.dp), onClick = onDone) { Text("Weiter · Далі · Далее", fontWeight = FontWeight.Bold) }
+            Button(modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp), onClick = onDone) { Text("Weiter · Далі · Далее", fontWeight = FontWeight.Bold) }
         }
     }
 }
@@ -298,7 +304,7 @@ fun LoginScreen(onDone: () -> Unit) {
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Color(0xFF1B1C1E)),
-                modifier = Modifier.fillMaxWidth().height(56.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             ) { Text("Anmelden", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
         }
     }
@@ -498,7 +504,7 @@ fun MainScreen() {
                         selected = tab == i,
                         onClick = { tab = i },
                         icon = { Spacer(Modifier.height(0.dp)) },
-                        label = { Text(label, fontSize = 15.sp, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal) },
+                        label = { Text(label, fontSize = if (label.length > 10) 12.sp else 15.sp, maxLines = 1, softWrap = false, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal) },
                         alwaysShowLabel = true,
                         colors = NavigationBarItemDefaults.colors(indicatorColor = Gelb),
                     )
@@ -664,16 +670,16 @@ fun MainScreen() {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Du standest ab ${timeFmt.format(Instant.ofEpochMilli(st.startedAt))} Uhr an einem unbekannten Ort. Was war das?")
                     for (site in nearSites(sites, st)) {
-                        Button(onClick = { answerAtSite(st, site) }, modifier = Modifier.fillMaxWidth().height(52.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32), contentColor = Color.White)) { Text("Ich war bei ${site.name}", fontWeight = FontWeight.Bold, maxLines = 2) }
+                        Button(onClick = { answerAtSite(st, site) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32), contentColor = Color.White)) { Text("Ich war bei ${site.name}", fontWeight = FontWeight.Bold, maxLines = 2) }
                     }
-                    Button(onClick = { confirmPause = st }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4B5159), contentColor = Color.White)) { Text("Pause") }
-                    Button(onClick = { nameStop = st }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)) { Text("Ort benennen") }
-                    Button(onClick = { visitStop = st }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6A4C93), contentColor = Color.White)) { Text("Besichtigung / Termin") }
+                    Button(onClick = { confirmPause = st }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4B5159), contentColor = Color.White)) { Text("Pause") }
+                    Button(onClick = { nameStop = st }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)) { Text("Ort benennen") }
+                    Button(onClick = { visitStop = st }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6A4C93), contentColor = Color.White)) { Text("Besichtigung / Termin") }
                     OutlinedButton(onClick = {
                         db.answerStop(st, "travel", null)
                         changeStop = null
                         SyncWorker.enqueue(ctx)
-                    }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Weiter wie Fahrt") }
+                    }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Weiter wie Fahrt") }
                 }
             },
             confirmButton = {},
@@ -796,7 +802,7 @@ fun TodayScreen(
         Button(
             onClick = onToggle,
             colors = ButtonDefaults.buttonColors(containerColor = if (running) Rot else Gruen, contentColor = Color.White),
-            modifier = Modifier.fillMaxWidth().height(110.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
         ) { Text(if (running) "Tag beenden" else "Tag starten", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold) }
 
         var noteDialog by remember { mutableStateOf<Triple<LocalDate, Long?, String>?>(null) }
@@ -882,7 +888,7 @@ fun TodayScreen(
             SiteTile(runningTile, runningSegment, now, onLongClick = if (isAdmin) ({ onSiteLongPress(runningTile) }) else null) { onSiteTap(runningTile) }
         }
         if (gpsOn) {
-            OutlinedButton(onClick = { showManual = !showManual }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            OutlinedButton(onClick = { showManual = !showManual }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(if (manualOpen) "Baustelle von Hand wählen ausblenden ▲" else "Baustelle von Hand wählen ▼")
             }
         }
@@ -911,7 +917,7 @@ fun TodayScreen(
                 SiteTile(site, runningSegment?.takeIf { it.siteId == site.id }, now, onLongClick = if (isAdmin) ({ onSiteLongPress(site) }) else null) { onSiteTap(site) }
             }
         }
-        OutlinedButton(onClick = { showMore = !showMore }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+        OutlinedButton(onClick = { showMore = !showMore }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(if (showMore) "Mehr ausblenden ▲" else "Mehr ▼")
         }
         if (showMore || q.isNotEmpty()) {
@@ -923,11 +929,11 @@ fun TodayScreen(
             }
             if (isAdmin) {
                 Text("Tipp: Kachel lange drücken = Position der Baustelle auf deinen jetzigen Standort setzen.", color = Color(0xFF6A6F75), fontSize = 13.sp)
-                OutlinedButton(onClick = onNewSite, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                OutlinedButton(onClick = onNewSite, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                     Text("Neue Baustelle hier anlegen")
                 }
             }
-            OutlinedButton(onClick = onSaveHaendler, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            OutlinedButton(onClick = onSaveHaendler, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                 Text("Ort hier speichern (zum Beispiel Händler)")
             }
         }
@@ -988,13 +994,13 @@ fun SiteMenuDialog(site: SiteRow, onPosition: () -> Unit, onDismiss: () -> Unit)
         title = { Text(site.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onPosition, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)) {
+                Button(onClick = onPosition, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)) {
                     Text("Position auf meinen Standort setzen")
                 }
                 if (site.system == null) {
                     OutlinedButton(
                         enabled = !busy,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         onClick = {
                             busy = true
                             error = ""
@@ -1017,7 +1023,7 @@ fun SiteMenuDialog(site: SiteRow, onPosition: () -> Unit, onDismiss: () -> Unit)
                     ) { Text(if (toHaendler) "Art ändern: zum Händler" else "Art ändern: zur Baustelle") }
                 }
                 if (site.system == null) {
-                    OutlinedButton(onClick = { editing = !editing }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Name ändern / Kunde anlegen") }
+                    OutlinedButton(onClick = { editing = !editing }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Name ändern / Kunde anlegen") }
                     if (editing) {
                         OutlinedTextField(value = newName, onValueChange = { newName = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         if (site.customerName == null && site.kind != "haendler") {
@@ -1028,7 +1034,7 @@ fun SiteMenuDialog(site: SiteRow, onPosition: () -> Unit, onDismiss: () -> Unit)
                         }
                         Button(
                             enabled = !busy && newName.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             onClick = {
                                 busy = true
                                 error = ""
@@ -1118,10 +1124,10 @@ fun VehicleCard(b: TimelineBlock, onAnswer: (TimelineBlock, String) -> Unit) {
         Text("Womit fährst du weiter?", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text("Du bist um $at Uhr von der Firma oder vom Lager losgefahren.", fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = { onAnswer(b, "privat") }, modifier = Modifier.weight(1f).height(96.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)) {
+            Button(onClick = { onAnswer(b, "privat") }, modifier = Modifier.weight(1f).heightIn(min = 96.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("🏎️", fontSize = 34.sp); Text("Privatauto", fontWeight = FontWeight.ExtraBold) }
             }
-            Button(onClick = { onAnswer(b, "firma") }, modifier = Modifier.weight(1f).height(96.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)) {
+            Button(onClick = { onAnswer(b, "firma") }, modifier = Modifier.weight(1f).heightIn(min = 96.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("🚐", fontSize = 34.sp); Text("Firmenwagen", fontWeight = FontWeight.ExtraBold) }
             }
         }
@@ -1143,12 +1149,12 @@ fun StopCard(stop: StopRow, nearby: List<SiteRow>, onPause: (StopRow) -> Unit, o
             fontSize = 14.sp,
         )
         for (site in nearby) {
-            Button(onClick = { onAtSite(stop, site) }, modifier = Modifier.fillMaxWidth().height(52.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32), contentColor = Color.White)) { Text("Ja, ich bin bei ${site.name}", fontWeight = FontWeight.Bold, maxLines = 2) }
+            Button(onClick = { onAtSite(stop, site) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32), contentColor = Color.White)) { Text("Ja, ich bin bei ${site.name}", fontWeight = FontWeight.Bold, maxLines = 2) }
         }
-        Button(onClick = { onPause(stop) }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4B5159), contentColor = Color.White)) { Text("Pause") }
-        Button(onClick = { onName(stop) }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)) { Text("Ort benennen (zum Beispiel Brillux)") }
-        Button(onClick = { onVisit(stop) }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6A4C93), contentColor = Color.White)) { Text("Besichtigung / Termin (nicht bezahlt)") }
-        OutlinedButton(onClick = { onContinue(stop) }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Weiter wie Fahrt") }
+        Button(onClick = { onPause(stop) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4B5159), contentColor = Color.White)) { Text("Pause") }
+        Button(onClick = { onName(stop) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)) { Text("Ort benennen (zum Beispiel Brillux)") }
+        Button(onClick = { onVisit(stop) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6A4C93), contentColor = Color.White)) { Text("Besichtigung / Termin (nicht bezahlt)") }
+        OutlinedButton(onClick = { onContinue(stop) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Weiter wie Fahrt") }
     }
 }
 
@@ -1179,7 +1185,7 @@ fun VisitDialog(stop: StopRow, sites: List<SiteRow>, onDismiss: () -> Unit, onPi
                 Text("Zu welcher Baustelle gehört es?", fontWeight = FontWeight.Bold)
                 Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (site in list) {
-                        Button(onClick = { onPick(site, activity) }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6A4C93), contentColor = Color.White)) { Text(site.name, maxLines = 1) }
+                        Button(onClick = { onPick(site, activity) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6A4C93), contentColor = Color.White)) { Text(site.name, maxLines = 1) }
                     }
                     if (list.isEmpty()) Text("Es gibt noch keine Baustelle.", color = Color(0xFF6A6F75))
                 }
@@ -1288,7 +1294,7 @@ fun ChoiceButton(label: String, selected: Boolean, onClick: () -> Unit, modifier
     // Hinweis: OutlinedButton ist in dieser App gelb gefüllt (Buttons.kt), deshalb hier ein eigener Knopf mit klarem Unterschied.
     Button(
         onClick = onClick,
-        modifier = modifier.height(52.dp),
+        modifier = modifier.heightIn(min = 52.dp),
         colors = if (selected) ButtonDefaults.buttonColors(containerColor = Color(0xFF1B1C1E), contentColor = Color.White)
         else ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF5F6368)),
         border = if (selected) null else androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFB0B4B9)),
@@ -1480,7 +1486,7 @@ fun UpdateSection() {
     var busy by remember { mutableStateOf(false) }
     OutlinedButton(
         enabled = !busy && progress < 0,
-        modifier = Modifier.fillMaxWidth().height(52.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         onClick = {
             busy = true
             status = "Sucht …"
@@ -1501,7 +1507,7 @@ fun UpdateSection() {
     info?.let {
         Button(
             enabled = progress < 0,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             onClick = {
                 progress = 0
                 scope.launch {
@@ -1589,7 +1595,7 @@ fun SettingsScreen() {
                     }
                 }
             },
-            modifier = Modifier.fillMaxWidth().height(52.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) { Text("Hier ist mein Zuhause") }
         if (homeSet) {
             TextButton(onClick = { Prefs.clearHome(ctx); homeSet = false }) { Text("Zuhause löschen") }
@@ -1606,7 +1612,7 @@ fun SettingsScreen() {
             onClick = {
                 ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
             },
-            modifier = Modifier.fillMaxWidth().height(52.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) { Text("Standort „immer erlauben“ (Handy-Einstellungen)") }
 
         Text("Akku", fontWeight = FontWeight.Bold)
@@ -1618,7 +1624,7 @@ fun SettingsScreen() {
                         Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")),
                     )
                 },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             ) { Text("Energiesparen für Spur ausschalten") }
         }
 
@@ -1630,14 +1636,14 @@ fun SettingsScreen() {
         UpdateSection()
 
         Text("Abgleich", fontWeight = FontWeight.Bold)
-        OutlinedButton(onClick = { SyncWorker.enqueue(ctx) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+        OutlinedButton(onClick = { SyncWorker.enqueue(ctx) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
             Text("Jetzt mit dem Server abgleichen")
         }
 
         Spacer(Modifier.height(8.dp))
         OutlinedButton(
             onClick = { Prefs.logout(ctx) },
-            modifier = Modifier.fillMaxWidth().height(52.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) { Text("Abmelden", color = Rot) }
     }
 }
@@ -1775,7 +1781,7 @@ fun ReminderSection() {
             freeToday = !freeToday
             Reminder.schedule(ctx)
         },
-        modifier = Modifier.fillMaxWidth().height(48.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) { Text(if (freeToday) "Heute frei – wieder erinnern" else "Heute frei (keine Erinnerung)") }
     if (cfg.enabled) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1794,11 +1800,11 @@ fun ReminderSection() {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
                 onClick = { pickTime(cfg.first) { change(cfg.copy(first = it)) } },
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
             ) { Text("Erste: ${two(cfg.first.hour)}:${two(cfg.first.minute)}") }
             OutlinedButton(
                 onClick = { pickTime(cfg.second) { change(cfg.copy(second = it)) } },
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
             ) { Text("Zweite: ${two(cfg.second.hour)}:${two(cfg.second.minute)}") }
         }
         Text(
@@ -1821,10 +1827,10 @@ fun ReminderSection() {
                         ctx.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}")))
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             ) { Text("„Alarme und Erinnerungen“ erlauben") }
         }
-        OutlinedButton(onClick = { Reminder.show(ctx) }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+        OutlinedButton(onClick = { Reminder.show(ctx) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
             Text("Erinnerung jetzt zum Test anzeigen")
         }
         Text("Bei „Nicht stören“ oder lautlosem Handy kommt kein Ton, nur Vibration.", color = Color(0xFF6A6F75), fontSize = 13.sp)
