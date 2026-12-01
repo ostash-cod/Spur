@@ -707,10 +707,10 @@ fun MainScreen() {
     changeStop?.let { st ->
         AlertDialog(
             onDismissRequest = { changeStop = null },
-            title = { Text("Halt ändern") },
+            title = { Text("Halt ohne Namen") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Du standest ab ${timeFmt.format(Instant.ofEpochMilli(st.startedAt))} Uhr an einem unbekannten Ort. Was war das?")
+                    Text("Du standest ab ${timeFmt.format(Instant.ofEpochMilli(st.startedAt))} Uhr an einem Ort, den die App nicht kennt. Wo warst du?")
                     for (site in nearSites(sites, st)) {
                         Button(onClick = { answerAtSite(st, site) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32), contentColor = Color.White)) { Text("Ich war bei ${site.name}", fontWeight = FontWeight.Bold, maxLines = 2) }
                     }
@@ -891,9 +891,20 @@ fun TodayScreen(
 
         for (b in vehicleAsks) VehicleCard(b, onVehicle)
 
+        // Offene Halte: nur eine kleine graue Zeile, keine große Frage. Antippen öffnet die Auswahl.
         for (stop in stops) {
-            val nearby = nearSites(sites, stop)
-            StopCard(stop, nearby, onStopPause, onStopName, onStopContinue, onStopAtSite, onStopVisit)
+            val from = timeFmt.format(Instant.ofEpochMilli(stop.startedAt))
+            val to = stop.endedAt?.let { timeFmt.format(Instant.ofEpochMilli(it)) }
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFE3E4E6)).clickable { onStopChange(stop) }.padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Halt ohne Namen", fontWeight = FontWeight.Bold)
+                    Text(if (to == null) "seit $from Uhr" else "$from bis $to Uhr", color = Color(0xFF4B5159), fontSize = 13.sp)
+                }
+                TextButton(onClick = { onStopChange(stop) }) { Text("Wählen", fontWeight = FontWeight.Bold) }
+            }
         }
 
         if (timeline.isNotEmpty()) {
@@ -1908,8 +1919,8 @@ const val NEAR_SITE_M = 600.0
 
 /** Bis zu drei bekannte Orte (keine Lager/Firma) nahe am Halt, der nächste zuerst. */
 fun nearSites(sites: List<SiteRow>, stop: StopRow): List<SiteRow> =
-    sites.filter { it.system == null && it.lat != null && it.lng != null }
-        .map { it to distanceMeters(stop.lat, stop.lng, it.lat!!, it.lng!!) }
+    sites.filter { it.lat != null && it.lng != null }
+        .map { it to (it.distanceTo(stop.lat, stop.lng) ?: Double.MAX_VALUE) }
         .filter { it.second < NEAR_SITE_M }
         .sortedBy { it.second }
         .take(3)

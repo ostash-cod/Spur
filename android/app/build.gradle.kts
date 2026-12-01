@@ -12,8 +12,8 @@ android {
         applicationId = "de.ostash.spur"
         minSdk = 26
         targetSdk = 35
-        versionCode = 61
-        versionName = "0.10.22"
+        versionCode = 62
+        versionName = "0.10.23"
     }
 
     buildTypes {

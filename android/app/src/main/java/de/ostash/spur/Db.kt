@@ -565,6 +565,12 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "spur.db", nu
         writableDatabase.execSQL("UPDATE stops SET ended_at = NULL WHERE id = ?", arrayOf<Any>(id))
     }
 
+    /** Löscht einen offenen Halt, zum Beispiel wenn die App den Ort danach selbst erkannt hat. Halte bleiben nur auf dem Handy. */
+    @Synchronized
+    fun deleteStop(id: Long) {
+        writableDatabase.delete("stops", "id = ?", arrayOf(id.toString()))
+    }
+
     @Synchronized
     fun endStop(id: Long, endedAt: Long) {
         writableDatabase.execSQL("UPDATE stops SET ended_at = ? WHERE id = ? AND ended_at IS NULL", arrayOf<Any>(endedAt, id))

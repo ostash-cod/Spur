@@ -148,6 +148,7 @@ class TrackingService : Service() {
             val open = db.openSegment(dayId)
             when (e) {
                 is PlaceEvent.Arrive -> {
+                    clearStopsAt(db, e.siteId) // Ort ist jetzt erkannt: eine offene Frage dazu ist überholt
                     if (open?.siteId == e.siteId) continue // läuft schon (zum Beispiel von Hand gestartet)
                     // Kommt man nach kurzer Zeit zur selben Baustelle zurück (Parkplatz suchen), läuft der alte Abschnitt einfach weiter.
                     val prev = if (open == null) db.lastEndedSegment(dayId) else null
@@ -161,6 +162,16 @@ class TrackingService : Service() {
             }
         }
         SyncWorker.enqueue(this)
+    }
+
+    /** Offene Halte, die am erkannten Ort liegen, werden gelöscht (die Frage "Wo warst du?" wäre sonst überholt). */
+    private fun clearStopsAt(db: Db, siteId: Long) {
+        val site = db.sites().firstOrNull { it.id == siteId } ?: return
+        val reach = maxOf(site.radius.toDouble(), 100.0) + 50.0
+        for (st in db.pendingStops(dayId)) {
+            val d = site.distanceTo(st.lat, st.lng) ?: continue
+            if (d <= reach) db.deleteStop(st.id)
+        }
     }
 
     // Halt an einem unbekannten Ort: Die App merkt ihn sich und fragt (Pause, Ort benennen oder einfach weiter).
@@ -342,7 +353,7 @@ class TrackingService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val ASK_CHANNEL = "ask"
         private const val ASK_NOTIFICATION_ID = 2
-        private const val ASK_AFTER_MS = 10 * 60_000L
+        private const val ASK_AFTER_MS = 30 * 60_000L
         private const val RETURN_GAP_MS = 20 * 60_000L
         private const val AWAY_MS = 3 * 60_000L
         private const val AWAY_EXTRA_M = 150.0

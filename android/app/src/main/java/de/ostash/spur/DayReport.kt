@@ -228,6 +228,8 @@ fun endNeedsConfirm(dayEndedAt: Long?, dayStart: Long, lastLineTo: Long?, zone: 
     return Math.abs(dayEndedAt - midnight) < 60_000L && lastLineTo >= midnight - 5 * 60_000L
 }
 
+private val stopFmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
+
 fun roundTo5(ms: Long): Long = Math.floorDiv(ms + 150_000L, 300_000L) * 300_000L
 
 fun roundPause5(min: Int): Int = ((min + 2) / 5) * 5
@@ -361,6 +363,7 @@ fun SheetDialog(day: DayRow, now: Long, siteMap: Map<Long, SiteRow>, onDismiss: 
     val privateCar = Prefs.usesPrivateCar(ctx)
     fun afterFirma(i: Int) = lines[i].kind == "travel" && i > 0 && lines[i - 1].kind != "travel" && lines[i - 1].siteId?.let { siteMap[it]?.system } in listOf("firma", "lager")
     val openQuestions = key(tick.value) { lines.indices.count { afterFirma(it) && lines[it].vehicle.isEmpty() } }
+    val openStops = key(tick.value) { db.pendingStops(day.id) }
     val endQuestion = key(tick.value) { endNeedsConfirm(day.endedAt, day.startedAt, lines.lastOrNull()?.to, ZoneId.systemDefault()) }
     editRange?.let { (ef, et) ->
         LineEditDialog(
@@ -369,6 +372,8 @@ fun SheetDialog(day: DayRow, now: Long, siteMap: Map<Long, SiteRow>, onDismiss: 
             siteMap = siteMap,
             onPick = { a, b, kind, label, siteId ->
                 lines.overwriteRange(a, b, kind, label, siteId, if (privateCar) "privat" else "firma")
+                // Halte ohne Namen in diesem Zeitraum sind damit geklärt.
+                for (s in db.pendingStops(day.id)) if (s.startedAt < b && (s.endedAt ?: Long.MAX_VALUE) > a) db.finishStop(s.id, null)
                 tick.value++
                 editRange = null
             },
@@ -449,6 +454,17 @@ fun SheetDialog(day: DayRow, now: Long, siteMap: Map<Long, SiteRow>, onDismiss: 
                 )
                 if (endQuestion) Text("Bitte oben sagen, wann du aufgehört hast.", color = Color(0xFFB3261E), fontWeight = FontWeight.Bold)
                 if (openQuestions > 0) Text("Bitte oben antworten: Womit bist du von Firma oder Lager gefahren?", color = Color(0xFFB3261E), fontWeight = FontWeight.Bold)
+                if (openStops.isNotEmpty()) {
+                    Text("Diese Halte haben noch keinen Namen. Bitte wählen, wo du warst, oder so lassen:", color = Color(0xFFB3261E), fontWeight = FontWeight.Bold)
+                    for (s in openStops) {
+                        val a = roundTo5(s.startedAt)
+                        val b = maxOf(roundTo5(s.endedAt ?: end), a + 300_000L)
+                        androidx.compose.material3.OutlinedButton(onClick = { editRange = a to b }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text("${stopFmt.format(Instant.ofEpochMilli(a))} bis ${stopFmt.format(Instant.ofEpochMilli(b))} Uhr · Wählen")
+                        }
+                    }
+                    TextButton(onClick = { for (s in openStops) db.finishStop(s.id, null); tick.value++ }) { Text("Alle so lassen (wie Fahrt)") }
+                }
                 key(tick.value) {
                     Text(if (privateCar) "Bezahlt: ${formatDuration(paidMs)} h · Privatauto: ${String.format(java.util.Locale.GERMANY, "%.1f", privKm)} km" else "Bezahlt: ${formatDuration(paidMs)} h", fontWeight = FontWeight.Bold)
                 }
@@ -457,7 +473,7 @@ fun SheetDialog(day: DayRow, now: Long, siteMap: Map<Long, SiteRow>, onDismiss: 
             }
         },
         confirmButton = {
-            Button(enabled = openQuestions == 0 && !endQuestion, onClick = {
+            Button(enabled = openQuestions == 0 && !endQuestion && openStops.isEmpty(), onClick = {
                 for (l in lines) if (l.kind == "travel") db.saveTripMark(day.id, l.from, l.vehicle, kmValue(l.km))
                 db.saveDayPause(day.id, pauseMin)
                 queueSheetJson(db, day, start, end, pauseMin, lines)
