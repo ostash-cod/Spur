@@ -1964,6 +1964,36 @@ const billableBlock = (b) => b.type === 'site' && b.site && !b.site.system && b.
 const dmyShort = (k) => (k ? k.split('-').reverse().join('.') : '');
 const wdOf = (k) => WEEKDAYS[(new Date(`${k}T12:00:00`).getDay() + 6) % 7];
 
+function billingMarkDialog(c, b) {
+  const id = c.id;
+  const last = b.open_to ?? ymd(new Date());
+  const dateIn = h('input', { type: 'date', value: last, min: b.last_upto ? ymd(new Date(new Date(`${b.last_upto}T12:00:00`).getTime() + 86400000)) : undefined });
+  const noIn = h('input', { type: 'text', maxlength: 40, placeholder: 'z. B. RE 26.055 (kann leer bleiben)' });
+  const err = h('p', { class: 'error' });
+  openDialog(
+    h('h2', {}, 'Bis hier abgerechnet'),
+    h('p', {}, `Alle Arbeitstage bis einschließlich diesem Datum gelten bei ${c.name} als abgerechnet.`),
+    h('label', {}, 'Bis einschließlich'), dateIn,
+    h('label', {}, 'Rechnungsnummer (freiwillig)'), noIn,
+    err,
+    h('div', { class: 'actions' },
+      h('button', { class: 'small', onclick: () => $('dialog').close() }, 'Abbrechen'),
+      h('button', {
+        class: 'primary',
+        onclick: async () => {
+          try {
+            await api(`/customers/${id}/billing-marks`, { method: 'POST', body: { upto: dateIn.value, invoice_no: noIn.value } });
+            $('dialog').close();
+            route();
+          } catch (e) {
+            err.textContent = e.message;
+          }
+        },
+      }, 'Markieren'),
+    ),
+  );
+}
+
 async function kunde(main, idArg) {
   const id = Number(idArg);
   const [customers, sites, b] = await Promise.all([api('/customers'), api('/sites'), api(`/customers/${id}/billing`)]);
@@ -1999,39 +2029,12 @@ async function kunde(main, idArg) {
       h('span', { class: 'hint', style: 'margin-left:8px' }, `ab ${dmyShort(ws)}`),
       ...days.map((day) => h('div', { style: 'margin:2px 0 2px 12px' },
         `${wdOf(day.date)} ${dmyShort(day.date).slice(0, 6)} `,
-        ...day.users.flatMap((u) => [h('a', { href: `#/woche/${u.user_id}/${day.date}` }, `${u.name} ${showNum(u.hours)} h`), u.submitted ? ' ' : h('span', { class: 'error', title: 'Noch nicht abgegeben' }, ' ⚠ '), ' · ']).slice(0, -1),
+        ...day.users.flatMap((u) => [h('a', { href: `#/woche/${u.user_id}/${day.date}/${id}` }, `${u.name} ${showNum(u.hours)} h`), u.submitted ? ' ' : h('span', { class: 'error', title: 'Noch nicht abgegeben' }, ' ⚠ '), ' · ']).slice(0, -1),
       )),
     );
   });
 
-  async function markDialog() {
-    const last = b.open_to ?? ymd(new Date());
-    const dateIn = h('input', { type: 'date', value: last, min: b.last_upto ? ymd(new Date(new Date(`${b.last_upto}T12:00:00`).getTime() + 86400000)) : undefined });
-    const noIn = h('input', { type: 'text', maxlength: 40, placeholder: 'z. B. RE 26.055 (kann leer bleiben)' });
-    const err = h('p', { class: 'error' });
-    openDialog(
-      h('h2', {}, 'Bis hier abgerechnet'),
-      h('p', {}, `Alle Arbeitstage bis einschließlich diesem Datum gelten bei ${c.name} als abgerechnet.`),
-      h('label', {}, 'Bis einschließlich'), dateIn,
-      h('label', {}, 'Rechnungsnummer (freiwillig)'), noIn,
-      err,
-      h('div', { class: 'actions' },
-        h('button', { class: 'small', onclick: () => $('dialog').close() }, 'Abbrechen'),
-        h('button', {
-          class: 'primary',
-          onclick: async () => {
-            try {
-              await api(`/customers/${id}/billing-marks`, { method: 'POST', body: { upto: dateIn.value, invoice_no: noIn.value } });
-              $('dialog').close();
-              route();
-            } catch (e) {
-              err.textContent = e.message;
-            }
-          },
-        }, 'Markieren'),
-      ),
-    );
-  }
+  const markDialog = () => billingMarkDialog(c, b);
 
   const openReport = () => {
     try { sessionStorage.setItem('spur-bericht-kunde', String(id)); } catch { /* egal */ }
@@ -2061,8 +2064,9 @@ async function kunde(main, idArg) {
       : h('p', { class: 'hint' }, 'Nichts offen.'),
     ...weekBlocks,
     h('div', { class: 'actions', style: 'margin-top:12px' },
+      b.open_days.length ? h('button', { class: 'primary', onclick: () => (location.hash = `#/woche/${b.open_days[0].users[0].user_id}/${b.open_days[0].date}/${id}`) }, 'Prüfen (Wochenansicht)') : null,
       h('button', { class: 'small', onclick: openReport }, 'Bericht „Noch nicht abgerechnet“'),
-      h('button', { class: 'primary', onclick: markDialog }, 'Bis hier abgerechnet …'),
+      h('button', { class: b.open_days.length ? 'small' : 'primary', onclick: markDialog }, 'Bis hier abgerechnet …'),
     ),
     history.length ? h('h2', { style: 'margin-top:18px' }, 'Bisher markiert') : null,
     ...history,
@@ -2077,7 +2081,7 @@ async function kunde(main, idArg) {
   );
 }
 
-async function woche(main, userArg, dateStr) {
+async function woche(main, userArg, dateStr, custArg) {
   const users = (await api('/users')).filter((u) => u.active);
   if (!users.length) throw new Error('Noch keine Mitarbeiter.');
   const userId = Number(userArg) || (users.find((u) => u.role !== 'admin') ?? users[0]).id;
@@ -2099,7 +2103,10 @@ async function woche(main, userArg, dateStr) {
   const weekSheet = (await api(`/week-sheets?from=${toDateStr(dates[0])}&to=${toDateStr(dates[0])}&user_id=${user.id}`).catch(() => []))[0] ?? null;
   const siteById = new Map(sites.map((x) => [x.id, x]));
   const rateOf = (site) => customers.find((c) => c.id === site?.customer_id)?.hourly_rate ?? null;
-  const go = (d, uid = user.id) => (location.hash = `#/woche/${uid}/${toDateStr(d)}`);
+  const cid = Number(custArg) || null; // Prüfmodus: Woche für diesen Kunden durchgehen
+  const go = (d, uid = user.id) => (location.hash = `#/woche/${uid}/${toDateStr(d)}${cid ? `/${cid}` : ''}`);
+  const billing = cid ? await api(`/customers/${cid}/billing`).catch(() => null) : null;
+  const pcust = billing ? customers.find((c) => c.id === cid) : null;
 
   // Blöcke pro Tag
   const perDay = dates.map((d) => {
@@ -2172,6 +2179,7 @@ async function woche(main, userArg, dateStr) {
       note ? h('div', { class: 'wnote' }, note.text) : null,
       h('div', { class: 'wfoot' }, h('span', {}, nPhotos ? `📷 ${nPhotos}` : ''), h('span', {}, dur)),
     );
+    if (pcust && !(b.type === 'site' && b.site?.customer_id === cid)) el.style.opacity = '0.3';
     el.onclick = () => blockDialog(b, pd, note, nPhotos);
     el.onkeydown = (e) => { if (e.key === 'Enter') blockDialog(b, pd, note, nPhotos); };
     return el;
@@ -2197,6 +2205,25 @@ async function woche(main, userArg, dateStr) {
     return { pd, i, col, loose };
   });
 
+  function prüfLeiste() {
+    const weeks = [...new Map(billing.open_days.map((d) => [d.week_start, d])).values()];
+    const here = toDateStr(mon);
+    const chips = weeks.map((d) => {
+      const [y, m, dd] = d.week_start.split('-').map(Number);
+      const who = d.users.find((u) => u.user_id === user.id) ?? d.users[0];
+      return h('a', { href: `#/woche/${who.user_id}/${d.week_start}/${cid}`, style: `margin-right:10px;${d.week_start === here ? 'font-weight:700' : ''}` }, `KW ${isoWeek(new Date(y, m - 1, dd))}`);
+    });
+    return h('div', { class: 'card', style: 'padding:10px 16px;margin-bottom:12px' },
+      h('strong', {}, `Prüfen: ${pcust.name}`),
+      h('span', { class: 'hint', style: 'margin-left:10px' }, billing.last_upto ? `abgerechnet bis ${dmyShort(billing.last_upto)}` : 'noch nichts abgerechnet'),
+      h('div', { style: 'margin-top:6px' }, weeks.length ? ['Offene Wochen: ', ...chips] : 'Nichts offen.'),
+      h('div', { class: 'actions', style: 'margin-top:8px' },
+        h('button', { class: 'small', onclick: () => (location.hash = `#/kunde/${cid}`) }, '← Zur Kundenseite'),
+        billing.open_days.length ? h('button', { class: 'primary', onclick: () => billingMarkDialog(pcust, billing) }, 'Alles abgerechnet …') : null,
+      ),
+    );
+  }
+
   const gridCols = `76px ${perDay.map(() => 'minmax(120px,1fr)').join(' ')}`;
   main.replaceChildren(
     h('div', { class: 'stickbar' }, h('div', { class: 'whead', style: 'margin:0' },
@@ -2207,12 +2234,15 @@ async function woche(main, userArg, dateStr) {
         h('button', { 'aria-label': 'Woche vor', onclick: () => go(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 7)) }, '›')),
       h('h1', { style: 'margin:0' }, monthName, h('span', { class: 'wkw' }, ` / KW ${isoWeek(dates[3])}`)),
     )),
+    pcust ? prüfLeiste() : null,
     h('div', { class: 'card wcard' },
       // Die Zeile mit den Wochentagen bleibt unter der festen Leiste stehen.
       h('div', { class: 'wgrid whdr', style: `grid-template-columns:${gridCols}` },
         h('div', { class: 'wsum' }, h('div', { class: 'hint' }, 'Woche'), h('strong', {}, fmtH(totalWork)), totalMoney ? h('div', {}, fmtEuro(totalMoney)) : null),
         ...cols.map(({ pd, i }) => h('div', { class: `wday${pd.key === today ? ' today' : ''}`, onclick: () => (location.hash = `#/mitarbeiter/${user.id}/${pd.key}`), title: 'Tagesansicht öffnen' },
-          h('strong', {}, `${pad2(pd.d.getDate())} ${WEEKDAYS[i]}`))),
+          h('strong', {}, `${pad2(pd.d.getDate())} ${WEEKDAYS[i]}`),
+          pcust && pd.blocks.some((b) => b.type === 'site' && b.site?.customer_id === cid)
+            ? h('div', { class: 'hint', style: 'margin:0' }, billing.last_upto && pd.key <= billing.last_upto ? '✓ abgerechnet' : '● offen') : null)),
       ),
       h('div', { class: 'wgrid', style: `grid-template-columns:${gridCols}` },
         hoursCol,
