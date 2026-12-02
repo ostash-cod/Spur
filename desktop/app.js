@@ -2222,7 +2222,54 @@ async function einstellungen(main) {
         backupMsg.textContent = `Gespeichert: ${name}`;
       } catch (ex) { backupMsg.textContent = ex.message; }
     } }, 'Datenbank sichern'), backupMsg));
-  main.replaceChildren(h('h1', {}, 'Einstellungen'), h('p', { class: 'sub' }, 'Firma, Standorte, Pausenregel und Sätze.'), form, backupCard);
+  // Zugang für Agenten (Claude Code in der Werkstatt): nur lesen, eigener Schlüssel, jederzeit sperrbar.
+  const agentList = h('div', {});
+  const fmtAgentDate = (ms) => (ms ? new Date(ms).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }) : 'noch nie');
+  const loadAgentKeys = async () => {
+    try {
+      const keys = await api('/agent-keys');
+      agentList.replaceChildren(
+        keys.length === 0
+          ? h('p', { class: 'hint' }, 'Noch kein Schlüssel.')
+          : h('table', { style: 'margin:6px 0 10px' },
+              h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Erstellt'), h('th', {}, 'Zuletzt benutzt'), h('th', {}, 'Status'), h('th', {}, ''))),
+              h('tbody', {}, ...keys.map((k) => h('tr', {},
+                h('td', {}, k.label),
+                h('td', {}, fmtAgentDate(k.created_at)),
+                h('td', {}, fmtAgentDate(k.last_used_at)),
+                h('td', {}, k.revoked_at ? `gesperrt am ${fmtAgentDate(k.revoked_at)}` : 'aktiv'),
+                h('td', {}, k.revoked_at ? null : h('button', { class: 'small', onclick: async () => {
+                  if (!confirm(`Schlüssel „${k.label}“ sperren? Danach hat der Agent keinen Zugriff mehr.`)) return;
+                  try { await api(`/agent-keys/${k.id}`, { method: 'DELETE' }); loadAgentKeys(); } catch (ex) { alert(ex.message); }
+                } }, 'Sperren')),
+              ))),
+            ),
+      );
+    } catch (ex) { agentList.replaceChildren(h('p', { class: 'error' }, ex.message)); }
+  };
+  const agentCard = h('div', { class: 'card' },
+    h('h2', {}, 'Zugang für Agenten (nur lesen)'),
+    h('p', { class: 'hint' }, 'Ein Schlüssel für Claude Code in deiner Werkstatt. Der Agent sieht die abgegebenen Zettel, Kunden, Baustellen und Mitarbeiter-Namen. Er kann nichts ändern und sieht keine GPS-Punkte. Der Schlüssel wird nur einmal angezeigt. Trage ihn selbst am PC als Umgebungsvariable SPUR_KEY ein und schicke ihn niemandem im Chat.'),
+    agentList,
+    h('div', { class: 'actions' }, h('button', { onclick: async () => {
+      const label = prompt('Name für den Schlüssel (zum Beispiel Werkstatt):', 'Werkstatt');
+      if (!label) return;
+      try {
+        const made = await api('/agent-keys', { method: 'POST', body: { label } });
+        const d = openDialog(
+          h('h2', {}, 'Dein Schlüssel'),
+          h('p', { class: 'hint' }, 'Kopiere ihn jetzt. Danach ist er nicht mehr zu sehen. Am PC: Systemsteuerung, Umgebungsvariablen, neue Benutzervariable SPUR_KEY.'),
+          h('input', { readonly: true, value: made.key, style: 'width:100%;font-family:monospace', onfocus: (e) => e.target.select() }),
+          h('div', { class: 'actions', style: 'margin-top:14px' },
+            h('button', { class: 'primary', onclick: async (e) => { try { await navigator.clipboard.writeText(made.key); e.target.textContent = 'Kopiert'; } catch { e.target.textContent = 'Bitte von Hand kopieren'; } } }, 'Kopieren'),
+            h('button', { onclick: () => { d.close(); loadAgentKeys(); } }, 'Fertig')),
+        );
+        loadAgentKeys();
+      } catch (ex) { alert(ex.message); }
+    } }, 'Neuen Schlüssel erzeugen')),
+  );
+  loadAgentKeys();
+  main.replaceChildren(h('h1', {}, 'Einstellungen'), h('p', { class: 'sub' }, 'Firma, Standorte, Pausenregel und Sätze.'), form, backupCard, agentCard);
   watchPair($('firma-lat'), $('firma-lng'), sayStatus);
   watchPair($('lager-lat'), $('lager-lng'), sayStatus);
 }

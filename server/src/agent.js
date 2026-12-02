@@ -1,0 +1,131 @@
+import { randomBytes } from 'node:crypto';
+import { hashToken } from './auth.js';
+import { mondayOfDate } from './weeksheets.js';
+
+// Zugang für Agenten (Claude Code in der Werkstatt): NUR LESEN, getrennt vom Login des Chefs.
+// Der Schlüssel sieht nur, was der Chef als abgegebenen Zettel bekommt: Zeiten, Pausen, Kilometer, Beschreibungen,
+// Kunden, Baustellen, Mitarbeiter (Name). Keine GPS-Punkte, keine Zugangscodes, keine Änderungen.
+const TZ = 'Europe/Berlin';
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const KIND_NAME = { work: 'Arbeit', travel: 'Fahrt', break: 'Pause', private: 'Privat' };
+const WEEK_STATUS = { confirmed: 'bestätigt', sent: 'geschickt, noch nicht bestätigt', rejected: 'zurückgewiesen' };
+
+const fmtLocal = (ms) => {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date(ms)).map((x) => [x.type, x.value]),
+  );
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+};
+const hours = (ms) => Math.round((ms / 3600000) * 100) / 100;
+
+export function registerAgentRoutes(app, { db, requireAdmin }) {
+  // --- Verwaltung der Schlüssel (nur der Chef, mit seinem Login) ---
+  app.post('/api/agent-keys', { preHandler: requireAdmin }, async (req, reply) => {
+    const label = typeof req.body?.label === 'string' ? req.body.label.trim().slice(0, 60) : '';
+    if (!label) return reply.code(400).send({ error: 'Name für den Schlüssel fehlt' });
+    const key = `spur_ag_${randomBytes(32).toString('hex')}`;
+    const info = db.prepare('INSERT INTO agent_keys (label, key_hash, created_at) VALUES (?, ?, ?)').run(label, hashToken(key), Date.now());
+    return { id: Number(info.lastInsertRowid), label, key }; // der Schlüssel wird nur dieses eine Mal gezeigt
+  });
+
+  app.get('/api/agent-keys', { preHandler: requireAdmin }, async () =>
+    db.prepare('SELECT id, label, created_at, last_used_at, revoked_at FROM agent_keys ORDER BY id DESC').all(),
+  );
+
+  app.delete('/api/agent-keys/:id', { preHandler: requireAdmin }, async (req, reply) => {
+    const r = db.prepare('UPDATE agent_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(Date.now(), Number(req.params.id));
+    if (!r.changes) return reply.code(404).send({ error: 'Schlüssel nicht gefunden oder schon gesperrt' });
+    return { ok: true };
+  });
+
+  // --- Lesen mit dem Agenten-Schlüssel: Authorization: Bearer spur_ag_... ---
+  async function requireAgent(req, reply) {
+    const header = req.headers.authorization ?? '';
+    const key = header.startsWith('Bearer spur_ag_') ? header.slice(7) : '';
+    const row = key ? db.prepare('SELECT id FROM agent_keys WHERE key_hash = ? AND revoked_at IS NULL').get(hashToken(key)) : undefined;
+    if (!row) return reply.code(401).send({ error: 'Schlüssel ungültig oder gesperrt' });
+    db.prepare('UPDATE agent_keys SET last_used_at = ? WHERE id = ?').run(Date.now(), row.id);
+  }
+
+  app.get('/api/agent/customers', { preHandler: requireAgent }, async () =>
+    db.prepare('SELECT id, name, email, hourly_rate, archived FROM customers ORDER BY name COLLATE NOCASE').all()
+      .map((c) => ({ ...c, archived: !!c.archived })),
+  );
+
+  app.get('/api/agent/sites', { preHandler: requireAgent }, async () =>
+    db.prepare('SELECT s.id, s.name, s.address, s.customer_id, c.name AS customer_name, s.archived, s.system FROM sites s LEFT JOIN customers c ON c.id = s.customer_id ORDER BY s.name COLLATE NOCASE').all()
+      .map((s) => ({ ...s, archived: !!s.archived, system: s.system ?? null })),
+  );
+
+  app.get('/api/agent/users', { preHandler: requireAgent }, async () =>
+    db.prepare('SELECT id, name, active FROM users ORDER BY name COLLATE NOCASE').all().map((u) => ({ ...u, active: !!u.active })),
+  );
+
+  // Abgegebene Tageszettel. Filter: from, to (Datum JJJJ-MM-TT, Pflicht), site_id, customer_id, user_id, status (all | confirmed).
+  app.get('/api/agent/entries', { preHandler: requireAgent }, async (req, reply) => {
+    const q = req.query ?? {};
+    if (!DATE_RE.test(q.from ?? '') || !DATE_RE.test(q.to ?? '') || q.to < q.from) {
+      return reply.code(400).send({ error: 'from und to (JJJJ-MM-TT) werden gebraucht' });
+    }
+    const statusFilter = q.status ?? 'all';
+    if (!['all', 'confirmed'].includes(statusFilter)) return reply.code(400).send({ error: 'status: all oder confirmed' });
+    const siteId = q.site_id != null ? Number(q.site_id) : null;
+    const customerId = q.customer_id != null ? Number(q.customer_id) : null;
+    const userId = q.user_id != null ? Number(q.user_id) : null;
+
+    const sites = new Map(db.prepare('SELECT s.id, s.name, s.customer_id, c.name AS customer_name, c.hourly_rate FROM sites s LEFT JOIN customers c ON c.id = s.customer_id').all().map((s) => [s.id, s]));
+    const rows = db.prepare('SELECT sh.*, u.name AS user_name FROM sheets sh JOIN users u ON u.id = sh.user_id WHERE sh.date >= ? AND sh.date <= ? ORDER BY sh.date, u.name').all(q.from, q.to);
+    const weekStmt = db.prepare('SELECT status FROM week_sheets WHERE user_id = ? AND week_start = ?');
+    const noteStmt = db.prepare('SELECT site_id, kind, text FROM notes WHERE user_id = ? AND date = ?');
+
+    const matches = (l) => {
+      const s = l.site_id != null ? sites.get(l.site_id) : null;
+      if (siteId != null && l.site_id !== siteId) return false;
+      if (customerId != null && s?.customer_id !== customerId) return false;
+      return true;
+    };
+    const filtered = siteId != null || customerId != null;
+
+    const out = [];
+    for (const r of rows) {
+      if (userId != null && r.user_id !== userId) continue;
+      const wk = weekStmt.get(r.user_id, mondayOfDate(r.date))?.status ?? null;
+      if (statusFilter === 'confirmed' && wk !== 'confirmed') continue;
+      const d = JSON.parse(r.data);
+      const lines = d.lines.map((l, i) => {
+        const s = l.site_id != null ? sites.get(l.site_id) : null;
+        return {
+          kind: l.kind, kind_name: KIND_NAME[l.kind] ?? l.kind,
+          site_id: l.site_id, site_name: s?.name ?? null, customer_id: s?.customer_id ?? null, customer_name: s?.customer_name ?? null,
+          hourly_rate: s?.hourly_rate ?? null,
+          from: fmtLocal(l.from), to: fmtLocal(l.to), hours: hours(l.to - l.from),
+          km: l.km, vehicle: l.vehicle,
+          _raw: l, _i: i,
+        };
+      });
+      if (filtered) {
+        // Treffer sind Zeilen der Baustelle; Fahrten direkt davor oder danach gehören dazu (Anfahrt und Abfahrt).
+        const hit = lines.map((l) => matches(l._raw));
+        if (!hit.some(Boolean)) continue;
+        lines.forEach((l, i) => {
+          l.site_match = !!hit[i];
+          l.adjacent_travel = !hit[i] && l.kind === 'travel' && (!!hit[i - 1] || !!hit[i + 1]);
+        });
+      }
+      for (const l of lines) { delete l._raw; delete l._i; }
+      const grossMs = d.end - d.start;
+      out.push({
+        date: r.date, user_id: r.user_id, user_name: r.user_name,
+        start: fmtLocal(d.start), end: fmtLocal(d.end), pause_min: d.pause_min,
+        gross_hours: hours(grossMs), net_hours: hours(Math.max(0, grossMs - d.pause_min * 60000)),
+        submitted_at: fmtLocal(r.submitted_at),
+        week_status: wk ?? 'abgegeben',
+        week_status_text: wk ? WEEK_STATUS[wk] : 'abgegeben, Woche noch nicht geschickt',
+        lines,
+        notes: noteStmt.all(r.user_id, r.date).map((n) => ({ site_id: n.site_id, kind: n.kind, text: n.text })),
+      });
+    }
+    return out;
+  });
+}

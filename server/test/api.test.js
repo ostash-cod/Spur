@@ -572,3 +572,55 @@ test('Zettel zieht mit: Änderung am Abschnitt ändert den abgegebenen Zettel, O
   // Ohne Änderung gibt es nichts wiederherzustellen
   assert.equal((await app2.inject({ method: 'POST', url: `/api/days/${d.id}/restore-original`, headers: auth(at) })).statusCode, 404);
 });
+
+test('Agenten-Schlüssel: nur lesen, nur abgegebene Zettel, ohne GPS-Punkte, sperrbar', async () => {
+  const db2 = openDb(':memory:');
+  const a = createUser(db2, { name: 'Chef', role: 'admin' });
+  const w = createUser(db2, { name: 'Misha' });
+  const app2 = await buildApp({ db: db2 });
+  const tok = async (c) => (await app2.inject({ method: 'POST', url: '/api/login', payload: { code: c } })).json().token;
+  const at = await tok(a.code), wt = await tok(w.code);
+  const auth = (t) => ({ authorization: `Bearer ${t}` });
+  // Mitarbeiter darf keinen Schlüssel erzeugen
+  assert.equal((await app2.inject({ method: 'POST', url: '/api/agent-keys', headers: auth(wt), payload: { label: 'x' } })).statusCode, 403);
+  const made = (await app2.inject({ method: 'POST', url: '/api/agent-keys', headers: auth(at), payload: { label: 'Werkstatt' } })).json();
+  assert.match(made.key, /^spur_ag_[0-9a-f]{64}$/);
+  const ag = auth(made.key);
+  // Die Liste verrät den Schlüssel nicht
+  const list = (await app2.inject({ url: '/api/agent-keys', headers: auth(at) })).json();
+  assert.equal(list.length, 1);
+  assert.equal(JSON.stringify(list).includes(made.key), false);
+  // Kunde, Baustelle, Zettel anlegen
+  const cu = db2.prepare("INSERT INTO customers (name, hourly_rate) VALUES ('Frau Muster', 60)").run().lastInsertRowid;
+  const si = db2.prepare("INSERT INTO sites (customer_id, name, address, color) VALUES (?, 'Feldafing', 'Seestr. 1', '#fff')").run(cu).lastInsertRowid;
+  const t0 = Date.parse('2026-11-23T06:00:00Z');
+  const sheet = { date: '2026-11-23', start: t0, end: t0 + 8 * 3600000, pause_min: 30, lines: [
+    { kind: 'travel', site_id: null, from: t0, to: t0 + 3600000, km: 40, vehicle: 'privat' },
+    { kind: 'work', site_id: Number(si), from: t0 + 3600000, to: t0 + 7 * 3600000, km: null, vehicle: null },
+    { kind: 'travel', site_id: null, from: t0 + 7 * 3600000, to: t0 + 8 * 3600000, km: 40, vehicle: 'privat' },
+  ] };
+  assert.equal((await app2.inject({ method: 'POST', url: '/api/sheets', headers: auth(wt), payload: sheet })).statusCode, 200);
+  const r = await app2.inject({ url: `/api/agent/entries?from=2026-11-23&to=2026-11-29&site_id=${si}`, headers: ag });
+  assert.equal(r.statusCode, 200);
+  const day = r.json()[0];
+  assert.equal(day.user_name, 'Misha');
+  assert.equal(day.net_hours, 7.5);
+  assert.equal(day.lines[1].hours, 6);
+  assert.equal(day.lines[1].hourly_rate, 60);
+  assert.equal(day.lines[0].adjacent_travel, true);
+  assert.equal(day.week_status, 'abgegeben');
+  assert.equal('points' in day, false);
+  // Fremde Baustelle: keine Treffer
+  assert.deepEqual((await app2.inject({ url: '/api/agent/entries?from=2026-11-23&to=2026-11-29&site_id=999', headers: ag })).json(), []);
+  // Nur bestätigte Wochen: diese ist es noch nicht
+  assert.deepEqual((await app2.inject({ url: '/api/agent/entries?from=2026-11-23&to=2026-11-29&status=confirmed', headers: ag })).json(), []);
+  // Der Agenten-Schlüssel öffnet nichts anderes
+  assert.equal((await app2.inject({ url: '/api/users', headers: ag })).statusCode, 401);
+  assert.equal((await app2.inject({ url: '/api/days?user_id=1&from=0&to=9', headers: ag })).statusCode, 401);
+  assert.equal((await app2.inject({ method: 'POST', url: '/api/sheets', headers: ag, payload: sheet })).statusCode, 401);
+  // Login-Token des Chefs geht an den Agenten-Wegen nicht
+  assert.equal((await app2.inject({ url: '/api/agent/customers', headers: auth(at) })).statusCode, 401);
+  // Sperren
+  assert.equal((await app2.inject({ method: 'DELETE', url: `/api/agent-keys/${made.id}`, headers: auth(at) })).statusCode, 200);
+  assert.equal((await app2.inject({ url: '/api/agent/customers', headers: ag })).statusCode, 401);
+});

@@ -245,6 +245,15 @@ export function openDb(path = ':memory:') {
   // Einwilligung für die GPS-Hilfe (freiwillig, widerrufbar). Aktueller Stand in users, jede Abgabe und jeder Widerruf zusätzlich im Verlauf.
   if (!hasColumn('users', 'gps_consent_version')) db.exec('ALTER TABLE users ADD COLUMN gps_consent_version TEXT');
   if (!hasColumn('users', 'gps_consent_at')) db.exec('ALTER TABLE users ADD COLUMN gps_consent_at INTEGER');
+  // Schlüssel für Agenten (Claude Code in der Werkstatt). Nur der Fingerabdruck wird gespeichert, der Schlüssel selbst nie.
+  db.exec(`CREATE TABLE IF NOT EXISTS agent_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER,
+    revoked_at INTEGER
+  )`);
   db.exec(`CREATE TABLE IF NOT EXISTS gps_consents (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
