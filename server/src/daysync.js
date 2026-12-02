@@ -86,7 +86,7 @@ export function syncSheet(db, dayId, changes) {
     data.end = Math.max(data.end, Math.max(...out.map((l) => l.to)));
   }
   if (!touchWeek(db, row.user_id, row.date)) return false;
-  db.prepare('UPDATE sheets SET data = ? WHERE id = ?').run(JSON.stringify(data), row.id);
+  db.prepare('UPDATE sheets SET data = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(data), Date.now(), row.id);
   return true;
 }
 
@@ -108,7 +108,7 @@ export function restoreDay(db, dayId) {
     if (!known.has(s.id)) db.prepare('UPDATE segments SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, s.id);
   }
   db.prepare('UPDATE days SET started_at = ?, ended_at = ?, chef_edited = ? WHERE id = ?').run(snap.day.started_at, snap.day.ended_at, snap.day.chef_edited, dayId);
-  if (sheet) db.prepare('UPDATE sheets SET data = ? WHERE id = ?').run(snap.sheet, sheet.id);
+  if (sheet) db.prepare('UPDATE sheets SET data = ?, updated_at = ? WHERE id = ?').run(snap.sheet, Date.now(), sheet.id);
   db.prepare('DELETE FROM day_originals WHERE day_id = ?').run(dayId);
   return { ok: true };
 }

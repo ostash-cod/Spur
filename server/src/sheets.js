@@ -55,7 +55,7 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     const around = db.prepare('SELECT id, started_at FROM days WHERE user_id = ? AND started_at >= ? AND started_at < ?')
       .all(row.user_id, Date.parse(`${row.date}T00:00:00Z`) - 86400000, Date.parse(`${row.date}T00:00:00Z`) + 2 * 86400000);
     for (const d of around) if (dateKey(d.started_at) === row.date) snapshotDay(db, d.id);
-    db.prepare('UPDATE sheets SET data = ? WHERE id = ?').run(v.data, row.id);
+    db.prepare('UPDATE sheets SET data = ?, updated_at = ? WHERE id = ?').run(v.data, Date.now(), row.id);
     return { ok: true };
   });
 

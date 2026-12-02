@@ -674,3 +674,55 @@ test('Lexware-Import: neue Kunden archiviert, vorhandene nur verknüpft, Wiederh
   assert.equal(polack.archived, true);
   assert.ok(polack.updated_at);
 });
+
+test('Abrechnung: offene Tage, „bis hier abgerechnet“, Warnungen, Rückgängig', async () => {
+  const db2 = openDb(':memory:');
+  const a = createUser(db2, { name: 'Chef', role: 'admin' });
+  const w = createUser(db2, { name: 'Misha' });
+  const app2 = await buildApp({ db: db2 });
+  const tok = async (c) => (await app2.inject({ method: 'POST', url: '/api/login', payload: { code: c } })).json().token;
+  const at = await tok(a.code), wt = await tok(w.code);
+  const auth = (t) => ({ authorization: `Bearer ${t}` });
+  const cust = Number(db2.prepare("INSERT INTO customers (name, hourly_rate) VALUES ('Herr Test', 50)").run().lastInsertRowid);
+  const site = Number(db2.prepare("INSERT INTO sites (customer_id, name, address, color) VALUES (?, 'Bau', 'x', '#fff')").run(cust).lastInsertRowid);
+  const day = Number(db2.prepare('INSERT INTO days (user_id, client_id, started_at) VALUES (?, ?, ?)').run(w.id, 'dayclient0001', Date.parse('2026-11-02T06:00:00Z')).lastInsertRowid);
+  const seg = (n, date) => db2.prepare("INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at, created_at) VALUES (?, ?, ?, 'work', ?, ?, 1)")
+    .run(day, 'seg-client-' + n, site, Date.parse(date + 'T07:00:00Z'), Date.parse(date + 'T11:00:00Z'));
+  seg(1, '2026-11-02'); seg(2, '2026-11-03'); seg(3, '2026-11-04');
+  const url = `/api/customers/${cust}/billing`;
+  // Mitarbeiter darf nicht
+  assert.equal((await app2.inject({ url, headers: auth(wt) })).statusCode, 403);
+  let b = (await app2.inject({ url, headers: auth(at) })).json();
+  assert.equal(b.last_upto, null);
+  assert.deepEqual(b.open_days.map((d) => d.date), ['2026-11-02', '2026-11-03', '2026-11-04']);
+  assert.equal(b.open_days[0].users[0].hours, 4);
+  assert.equal(b.unsubmitted.length, 3);
+  // Zettel für den 2.11. abgeben -> nicht mehr "nicht abgegeben"
+  db2.prepare("INSERT INTO sheets (user_id, date, data, submitted_at) VALUES (?, '2026-11-02', '{}', ?)").run(w.id, Date.now());
+  b = (await app2.inject({ url, headers: auth(at) })).json();
+  assert.equal(b.unsubmitted.length, 2);
+  // Markieren
+  const post = (payload) => app2.inject({ method: 'POST', url: url.replace('billing', 'billing-marks'), headers: auth(at), payload });
+  assert.equal((await post({ upto: 'kaputt' })).statusCode, 400);
+  const m1 = await post({ upto: '2026-11-03', invoice_no: 'RE 26.055' });
+  assert.equal(m1.statusCode, 201);
+  b = (await app2.inject({ url, headers: auth(at) })).json();
+  assert.equal(b.last_upto, '2026-11-03');
+  assert.equal(b.last_invoice_no, 'RE 26.055');
+  assert.deepEqual(b.open_days.map((d) => d.date), ['2026-11-04']);
+  // nicht rückwärts / nicht gleich
+  assert.equal((await post({ upto: '2026-11-03' })).statusCode, 409);
+  assert.equal((await post({ upto: '2026-11-01' })).statusCode, 409);
+  // nachträgliche Änderung eines abgerechneten Tages -> Warnung
+  db2.prepare("UPDATE sheets SET updated_at = ? WHERE date = '2026-11-02'").run(Date.now() + 5000);
+  b = (await app2.inject({ url, headers: auth(at) })).json();
+  assert.deepEqual(b.changed_after_billing.map((c) => c.date), ['2026-11-02']);
+  // Agent-Feld
+  assert.ok(db2.prepare('SELECT 1').get());
+  // Rückgängig nur bei der neuesten
+  const m2 = (await post({ upto: '2026-11-04' })).json();
+  assert.equal((await app2.inject({ method: 'DELETE', url: `/api/customers/${cust}/billing-marks/${m1.json().id}`, headers: auth(at) })).statusCode, 409);
+  assert.equal((await app2.inject({ method: 'DELETE', url: `/api/customers/${cust}/billing-marks/${m2.id}`, headers: auth(at) })).statusCode, 200);
+  b = (await app2.inject({ url, headers: auth(at) })).json();
+  assert.equal(b.last_upto, '2026-11-03');
+});

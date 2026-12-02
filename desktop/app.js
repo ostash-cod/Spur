@@ -209,7 +209,7 @@ const pages = {}; // wird unten gefüllt, wenn alle Seiten definiert sind
 function route() {
   const [page, ...args] = (location.hash.replace('#/', '') || 'mitarbeiter').split('/');
   const render = (m) => (pages[page] ?? mitarbeiter)(m, ...args);
-  const menuPage = page === 'mitarbeiter' && args.length ? 'tag' : page; // Mitarbeiter mit Tag = Tagesansicht
+  const menuPage = page === 'mitarbeiter' && args.length ? 'tag' : page === 'kunde' ? 'kunden' : page; // Mitarbeiter mit Tag = Tagesansicht
   document.querySelectorAll('.menu a').forEach((a) => a.classList.toggle('active', a.dataset.page === menuPage));
   const main = $('main');
   main.classList.remove('wide'); // nur die Wochenansicht füllt die ganze Breite
@@ -261,7 +261,7 @@ async function berichte(main) {
   const DEFAULTS = { cols: { names: true, times: true, pause: true, brutto: true, netto: true, rate: false, amount: true, note: true }, rate_head: true, totals: true, zero_days: false, weekend_color: true, round_minutes: 0 };
 
   const customerSel = h('select', { id: 'rb-kunde' }, customers.map((c) => h('option', { value: c.id }, c.name)));
-  const typeSel = h('select', { id: 'rb-typ' }, h('option', { value: 'range' }, 'Von – Bis'), h('option', { value: 'week' }, 'Woche'), h('option', { value: 'month' }, 'Monat'));
+  const typeSel = h('select', { id: 'rb-typ' }, h('option', { value: 'range' }, 'Von – Bis'), h('option', { value: 'week' }, 'Woche'), h('option', { value: 'month' }, 'Monat'), h('option', { value: 'open' }, 'Noch nicht abgerechnet'));
   const fromIn = h('input', { id: 'rb-von', type: 'date', value: ymd(new Date(today.getFullYear(), today.getMonth(), 1)) });
   const toIn = h('input', { id: 'rb-bis', type: 'date', value: ymd(today) });
   const dayIn = h('input', { id: 'rb-tag', type: 'date', value: ymd(today) });
@@ -284,15 +284,47 @@ async function berichte(main) {
   const periodBox = h('div', { class: 'row' });
   const showPeriod = () => {
     const t = typeSel.value;
+    openHint.textContent = '';
+    if (t === 'open') loadOpen();
     periodBox.replaceChildren(
-      ...(t === 'range'
+      ...(t === 'range' || t === 'open'
         ? [h('div', {}, h('label', { for: 'rb-von' }, 'Von'), fromIn), h('div', {}, h('label', { for: 'rb-bis' }, 'Bis'), toIn)]
         : t === 'week'
           ? [h('div', {}, h('label', { for: 'rb-tag' }, 'Ein Tag aus der Woche'), dayIn)]
           : [h('div', {}, h('label', { for: 'rb-monat' }, 'Monat'), monthIn)]),
     );
   };
+  // „Noch nicht abgerechnet“: Zeitraum = Tag nach der letzten Markierung bis zum letzten Arbeitstag (änderbar)
+  const openHint = h('p', { class: 'hint', role: 'status' });
+  async function loadOpen() {
+    openHint.textContent = 'Prüft, was offen ist …';
+    try {
+      const b = await api(`/customers/${customerSel.value}/billing`);
+      if (typeSel.value !== 'open') return;
+      if (!b.open_from) {
+        openHint.textContent = b.last_upto ? `Nichts offen. Es ist schon bis ${dmyShort(b.last_upto)} abgerechnet.` : 'Bei diesem Kunden gibt es noch keine Arbeitstage.';
+        return;
+      }
+      fromIn.value = b.open_from;
+      toIn.value = b.open_to;
+      const parts = [b.last_upto ? `Abgerechnet bis ${dmyShort(b.last_upto)}${b.last_invoice_no ? ` (${b.last_invoice_no})` : ''}.` : 'Noch nie abgerechnet.', `Offen: ${dmyShort(b.open_from)} bis ${dmyShort(b.open_to)}, ${b.open_days.length} ${b.open_days.length === 1 ? 'Arbeitstag' : 'Arbeitstage'}.`];
+      if (b.unsubmitted.length) parts.push(`Achtung: ${b.unsubmitted.length} Tag(e) noch nicht vom Mitarbeiter abgegeben.`);
+      if (b.changed_after_billing.length) parts.push(`Achtung: ${b.changed_after_billing.length} schon abgerechnete(r) Tag(e) wurde(n) danach geändert.`);
+      openHint.textContent = parts.join(' ');
+    } catch (err) {
+      openHint.textContent = err.message;
+    }
+  }
+  customerSel.addEventListener('change', () => { if (typeSel.value === 'open') showPeriod(); });
   typeSel.addEventListener('change', showPeriod);
+  try {
+    const pre = sessionStorage.getItem('spur-bericht-kunde');
+    if (pre && [...customerSel.options].some((o) => o.value === pre)) {
+      customerSel.value = pre;
+      typeSel.value = 'open';
+    }
+    sessionStorage.removeItem('spur-bericht-kunde');
+  } catch { /* ohne Vorauswahl */ }
   showPeriod();
 
   const readOptions = () => ({
@@ -329,7 +361,7 @@ async function berichte(main) {
 
   async function fetchReport(download) {
     if (!customerSel.value) throw new Error('Bitte einen Kunden wählen. Es gibt noch keinen Kunden.');
-    const body = { customer_id: Number(customerSel.value), type: typeSel.value, ...reportPeriod(typeSel.value, { from: fromIn.value, to: toIn.value, day: dayIn.value, month: monthIn.value }), options: readOptions(), download };
+    const body = { customer_id: Number(customerSel.value), type: typeSel.value === 'open' ? 'range' : typeSel.value, ...reportPeriod(typeSel.value === 'open' ? 'range' : typeSel.value, { from: fromIn.value, to: toIn.value, day: dayIn.value, month: monthIn.value }), options: readOptions(), download };
     const res = await fetch('/api/reports/customer', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
     if (!res.ok) {
       if (res.status === 401) signOutLocally();
@@ -402,6 +434,7 @@ async function berichte(main) {
       h('label', { for: 'rb-typ' }, 'Zeitraum'),
       typeSel,
       periodBox,
+      openHint,
       h('h2', { style: 'margin-top:18px' }, 'Spalten'),
       h('div', { class: 'row' }, colBoxes.map((b) => h('div', {}, b))),
       otherBoxes,
@@ -720,7 +753,7 @@ async function kunden(main) {
       { class: c.archived ? 'inaktiv' : '' },
       h('td', {}, c.customer_no ?? ''),
       h('td', {},
-        h('strong', {}, c.name),
+        h('a', { href: `#/kunde/${c.id}` }, h('strong', {}, c.name)),
         h('div', { class: 'hint', style: 'margin:0' }, [c.kind === 'privat' ? 'Privatperson' : 'Firma', c.lexware_id ? 'aus Lexware' : null, c.contact_person ? `Ansprechpartner: ${c.contact_person}` : null].filter(Boolean).join(' · ')),
       ),
       h('td', {}, c.street ?? (c.zip || c.city ? '' : c.address ?? ''), c.zip || c.city ? h('div', {}, [c.zip, c.city].filter(Boolean).join(' ')) : null),
@@ -1927,6 +1960,123 @@ const fmtH = (ms) => { const m = Math.round(ms / 60000); return `${Math.floor(m 
 // Ein Block zählt als Arbeit beim Kunden (für den Betrag), wenn er auf einer echten Baustelle liegt und nicht Pause/Privat ist.
 const billableBlock = (b) => b.type === 'site' && b.site && !b.site.system && b.site.kind !== 'haendler' && b.seg.kind === 'work' && !(b.seg.activity && (b.seg.billing ?? 'free') !== 'bill');
 
+// --- Kundenansicht mit Abrechnung -------------------------------------------
+const dmyShort = (k) => (k ? k.split('-').reverse().join('.') : '');
+const wdOf = (k) => WEEKDAYS[(new Date(`${k}T12:00:00`).getDay() + 6) % 7];
+
+async function kunde(main, idArg) {
+  const id = Number(idArg);
+  const [customers, sites, b] = await Promise.all([api('/customers'), api('/sites'), api(`/customers/${id}/billing`)]);
+  const c = customers.find((x) => x.id === id);
+  if (!c) throw new Error('Kunde nicht gefunden.');
+  const mine = sites.filter((s) => s.customer_id === id);
+  const addr = [c.street, [c.zip, c.city].filter(Boolean).join(' ')].filter(Boolean).join(', ') || c.address || '';
+
+  const data = h('div', { class: 'card' },
+    h('h2', {}, 'Daten'),
+    h('p', {}, [c.customer_no ? `Kundennr. ${c.customer_no}` : null, c.kind === 'privat' ? 'Privatperson' : 'Firma', c.hourly_rate == null ? null : `${showNum(c.hourly_rate)} €/h`].filter(Boolean).join(' · ')),
+    addr ? h('p', {}, addr) : null,
+    c.phone ? h('p', {}, h('a', { href: `tel:${c.phone.replace(/[^0-9+]/g, '')}` }, c.phone)) : null,
+    c.email ? h('p', {}, h('a', { href: `mailto:${c.email}` }, c.email)) : null,
+    mine.length ? h('p', { class: 'hint' }, `Baustellen: ${mine.map((s) => s.name).join(', ')}`) : null,
+    h('button', { class: 'small', onclick: () => customerDialog(c) }, 'Bearbeiten'),
+  );
+
+  // Offene Tage, nach Kalenderwoche gruppiert
+  const weeks = new Map();
+  for (const d of b.open_days) {
+    if (!weeks.has(d.week_start)) weeks.set(d.week_start, []);
+    weeks.get(d.week_start).push(d);
+  }
+  const warn = [];
+  if (b.unsubmitted.length) warn.push(h('p', { class: 'error' }, `Noch nicht abgegeben (Zettel fehlt): ${b.unsubmitted.map((u) => `${u.name} ${dmyShort(u.date).slice(0, 6)}`).join(', ')}`));
+  if (b.changed_after_billing.length) warn.push(h('p', { class: 'error' }, `Nach dem Abrechnen geändert (Rechnung prüfen): ${b.changed_after_billing.map((u) => `${u.name} ${dmyShort(u.date).slice(0, 6)}${u.invoice_no ? ` (${u.invoice_no})` : ''}`).join(', ')}`));
+
+  const weekBlocks = [...weeks.entries()].map(([ws, days]) => {
+    const [y, m, d] = ws.split('-').map(Number);
+    return h('div', { style: 'margin:10px 0' },
+      h('strong', {}, `KW ${isoWeek(new Date(y, m - 1, d))}`),
+      h('span', { class: 'hint', style: 'margin-left:8px' }, `ab ${dmyShort(ws)}`),
+      ...days.map((day) => h('div', { style: 'margin:2px 0 2px 12px' },
+        `${wdOf(day.date)} ${dmyShort(day.date).slice(0, 6)} `,
+        ...day.users.flatMap((u) => [h('a', { href: `#/woche/${u.user_id}/${day.date}` }, `${u.name} ${showNum(u.hours)} h`), u.submitted ? ' ' : h('span', { class: 'error', title: 'Noch nicht abgegeben' }, ' ⚠ '), ' · ']).slice(0, -1),
+      )),
+    );
+  });
+
+  async function markDialog() {
+    const last = b.open_to ?? ymd(new Date());
+    const dateIn = h('input', { type: 'date', value: last, min: b.last_upto ? ymd(new Date(new Date(`${b.last_upto}T12:00:00`).getTime() + 86400000)) : undefined });
+    const noIn = h('input', { type: 'text', maxlength: 40, placeholder: 'z. B. RE 26.055 (kann leer bleiben)' });
+    const err = h('p', { class: 'error' });
+    openDialog(
+      h('h2', {}, 'Bis hier abgerechnet'),
+      h('p', {}, `Alle Arbeitstage bis einschließlich diesem Datum gelten bei ${c.name} als abgerechnet.`),
+      h('label', {}, 'Bis einschließlich'), dateIn,
+      h('label', {}, 'Rechnungsnummer (freiwillig)'), noIn,
+      err,
+      h('div', { class: 'actions' },
+        h('button', { class: 'small', onclick: () => $('dialog').close() }, 'Abbrechen'),
+        h('button', {
+          class: 'primary',
+          onclick: async () => {
+            try {
+              await api(`/customers/${id}/billing-marks`, { method: 'POST', body: { upto: dateIn.value, invoice_no: noIn.value } });
+              $('dialog').close();
+              route();
+            } catch (e) {
+              err.textContent = e.message;
+            }
+          },
+        }, 'Markieren'),
+      ),
+    );
+  }
+
+  const openReport = () => {
+    try { sessionStorage.setItem('spur-bericht-kunde', String(id)); } catch { /* egal */ }
+    location.hash = '#/berichte';
+  };
+
+  const history = b.marks.map((m, i) => h('div', { style: 'margin:3px 0' },
+    `bis ${dmyShort(m.upto)}${m.invoice_no ? ` · ${m.invoice_no}` : ''} `,
+    h('span', { class: 'hint' }, `(markiert am ${fmtDateTime(m.created_at)})`),
+    i === 0 ? h('button', {
+      class: 'small',
+      style: 'margin-left:8px',
+      onclick: async () => {
+        if (!confirm('Die neueste Markierung zurücknehmen?')) return;
+        await api(`/customers/${id}/billing-marks/${m.id}`, { method: 'DELETE' });
+        route();
+      },
+    }, 'Rückgängig') : null,
+  ));
+
+  const bill = h('div', { class: 'card' },
+    h('h2', {}, 'Abrechnung'),
+    h('p', {}, b.last_upto ? `Abgerechnet bis ${dmyShort(b.last_upto)}${b.last_invoice_no ? ` (${b.last_invoice_no})` : ''}.` : 'Noch nichts als abgerechnet markiert.'),
+    ...warn,
+    b.open_days.length
+      ? h('p', {}, h('strong', {}, `Offen: ${b.open_days.length} ${b.open_days.length === 1 ? 'Arbeitstag' : 'Arbeitstage'}`), ` (${dmyShort(b.open_from)} bis ${dmyShort(b.open_to)})`)
+      : h('p', { class: 'hint' }, 'Nichts offen.'),
+    ...weekBlocks,
+    h('div', { class: 'actions', style: 'margin-top:12px' },
+      h('button', { class: 'small', onclick: openReport }, 'Bericht „Noch nicht abgerechnet“'),
+      h('button', { class: 'primary', onclick: markDialog }, 'Bis hier abgerechnet …'),
+    ),
+    history.length ? h('h2', { style: 'margin-top:18px' }, 'Bisher markiert') : null,
+    ...history,
+    h('p', { class: 'hint' }, 'Der Bericht markiert nichts. Nur „Bis hier abgerechnet“ zählt.'),
+  );
+
+  main.replaceChildren(
+    h('p', { class: 'sub' }, h('a', { href: '#/kunden' }, '← Alle Kunden')),
+    h('h1', {}, c.name),
+    data,
+    bill,
+  );
+}
+
 async function woche(main, userArg, dateStr) {
   const users = (await api('/users')).filter((u) => u.active);
   if (!users.length) throw new Error('Noch keine Mitarbeiter.');
@@ -2497,7 +2647,7 @@ async function lohn(main) {
   if (users.length) show();
 }
 
-Object.assign(pages, { mitarbeiter, tag, woche, kunden, berichte, statistik, einstellungen, belege, lohn });
+Object.assign(pages, { mitarbeiter, tag, woche, kunde, kunden, berichte, statistik, einstellungen, belege, lohn });
 
 (async function init() {
   token = storage('get', 'spur-token');

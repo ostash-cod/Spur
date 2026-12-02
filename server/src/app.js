@@ -9,6 +9,7 @@ import { registerNoteRoutes } from './notes.js';
 import { registerSheetRoutes } from './sheets.js';
 import { registerWeekSheetRoutes } from './weeksheets.js';
 import { registerAgentRoutes } from './agent.js';
+import { registerBillingRoutes } from './billing.js';
 import { registerReceiptRoutes } from './receipts.js';
 import { registerPayrollRoutes } from './payroll.js';
 import { snapshotDay, syncSheet, restoreDay, hasOriginal } from './daysync.js';
@@ -624,6 +625,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
   registerSheetRoutes(app, { db, requireUser, requireAdmin });
   registerWeekSheetRoutes(app, { db, requireUser, requireAdmin });
   registerAgentRoutes(app, { db, requireAdmin });
+  registerBillingRoutes(app, { db, requireAdmin });
   registerPayrollRoutes(app, { db, requireAdmin });
   registerReceiptRoutes(app, { db, requireUser, requireAdmin, photoDir: PHOTO_DIR });
 
