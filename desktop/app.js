@@ -1891,15 +1891,18 @@ async function tagesansicht(main, userId, dateStr) {
 
   main.replaceChildren(
     h('p', { class: 'hint' }, h('a', { href: '#/mitarbeiter' }, '← Alle Mitarbeiter')),
-    h('div', { class: 'whead', style: 'margin:0' }, h('select', { class: 'wuser', 'aria-label': 'Mitarbeiter wechseln', onchange: (e) => (location.hash = `#/mitarbeiter/${e.target.value}/${date}`) },
-      ...users.map((u) => h('option', { value: u.id, selected: u.id === user.id }, u.name)))),
-    h(
-      'div',
-      { class: 'actions', style: 'margin:10px 0 18px;align-items:center' },
-      h('button', { onclick: () => go(-1) }, '← Vortag'),
-      picker,
-      h('button', { onclick: () => go(1) }, 'Nächster Tag →'),
-      h('button', { onclick: () => (location.hash = `#/mitarbeiter/${userId}/${toDateStr(new Date())}`) }, 'Heute'),
+    // Feste Leiste: Name und Tageswahl bleiben beim Scrollen oben stehen.
+    h('div', { class: 'stickbar' },
+      h('div', { class: 'whead', style: 'margin:0 0 10px' }, h('select', { class: 'wuser', 'aria-label': 'Mitarbeiter wechseln', onchange: (e) => (location.hash = `#/mitarbeiter/${e.target.value}/${date}`) },
+        ...users.map((u) => h('option', { value: u.id, selected: u.id === user.id }, u.name)))),
+      h(
+        'div',
+        { class: 'actions', style: 'margin:0;align-items:center' },
+        h('button', { onclick: () => go(-1) }, '← Vortag'),
+        picker,
+        h('button', { onclick: () => go(1) }, 'Nächster Tag →'),
+        h('button', { onclick: () => (location.hash = `#/mitarbeiter/${userId}/${toDateStr(new Date())}`) }, 'Heute'),
+      ),
     ),
     ...cards,
   );
@@ -2044,20 +2047,24 @@ async function woche(main, userArg, dateStr) {
     return { pd, i, col, loose };
   });
 
+  const gridCols = `76px ${perDay.map(() => 'minmax(120px,1fr)').join(' ')}`;
   main.replaceChildren(
-    h('div', { class: 'whead' },
+    h('div', { class: 'stickbar' }, h('div', { class: 'whead', style: 'margin:0' },
       userSel,
       h('div', { class: 'actions', style: 'margin:0' },
         h('button', { onclick: () => go(new Date()) }, 'Heute'), dateIn,
         h('button', { 'aria-label': 'Woche zurück', onclick: () => go(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 7)) }, '‹'),
         h('button', { 'aria-label': 'Woche vor', onclick: () => go(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 7)) }, '›')),
       h('h1', { style: 'margin:0' }, monthName, h('span', { class: 'wkw' }, ` / KW ${isoWeek(dates[3])}`)),
-    ),
+    )),
     h('div', { class: 'card wcard' },
-      h('div', { class: 'wgrid', style: `grid-template-columns:76px ${perDay.map((pd, i) => 'minmax(120px,1fr)').join(' ')}` },
+      // Die Zeile mit den Wochentagen bleibt unter der festen Leiste stehen.
+      h('div', { class: 'wgrid whdr', style: `grid-template-columns:${gridCols}` },
         h('div', { class: 'wsum' }, h('div', { class: 'hint' }, 'Woche'), h('strong', {}, fmtH(totalWork)), totalMoney ? h('div', {}, fmtEuro(totalMoney)) : null),
         ...cols.map(({ pd, i }) => h('div', { class: `wday${pd.key === today ? ' today' : ''}`, onclick: () => (location.hash = `#/mitarbeiter/${user.id}/${pd.key}`), title: 'Tagesansicht öffnen' },
           h('strong', {}, `${pad2(pd.d.getDate())} ${WEEKDAYS[i]}`))),
+      ),
+      h('div', { class: 'wgrid', style: `grid-template-columns:${gridCols}` },
         hoursCol,
         ...cols.map(({ col }) => col),
         h('div', {}),
@@ -2093,6 +2100,9 @@ async function woche(main, userArg, dateStr) {
     ),
     h('p', { class: 'hint' }, 'Klick auf einen Block: Zeit, Betrag, Notiz und Fotos, dazu Bearbeiten, Teilen und Löschen. Klick auf den Tag oben: Tagesansicht.'),
   );
+  // Höhe der festen Leiste merken, damit die Wochentage direkt darunter stehen bleiben.
+  const bar = main.querySelector('.stickbar');
+  if (bar) main.style.setProperty('--stickh', `${bar.offsetHeight}px`);
 }
 
 // --- Einstellungen ---------------------------------------------------------

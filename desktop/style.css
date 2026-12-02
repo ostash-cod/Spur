@@ -188,3 +188,14 @@ main.wide .wfootday { font-size: 0.92rem; }
 .rgrid iframe { width: 100%; height: calc(100vh - 110px) !important; min-height: 500px; }
 @media (max-width: 1000px) { .rgrid { grid-template-columns: 1fr; } .rgrid .rform { position: static; max-height: none; } }
 button.linklike { background: none; border: 0; padding: 0; color: #5a4a00; text-decoration: underline; cursor: pointer; font: inherit; font-size: 13px; }
+
+/* Feste obere Leiste in Tages- und Wochenansicht: Name, Tag/Woche und Knöpfe bleiben beim Scrollen sichtbar */
+.stickbar { position: sticky; top: 0; z-index: 30; background: var(--grau); margin: 0 -32px 16px; padding: 16px 32px 14px; border-bottom: 1px solid var(--linie); }
+main.wide .stickbar { margin: 0 -24px 12px; padding: 16px 24px 14px; }
+.stickbar .whead .wuser { font-size: 1.75rem; }
+.stickbar .whead h1 { font-size: 1.75rem; }
+.stickbar .actions button, .stickbar .actions input { padding: 12px 18px; font-size: 1.05rem; width: auto; }
+/* Wochentage unter der festen Leiste (die Karte darf hier nicht scrollen, sonst klebt nichts) */
+main.wide .wcard { overflow: visible; }
+.whdr { position: sticky; top: var(--stickh, 96px); z-index: 20; background: #fff; }
+@media (max-width: 760px) { .stickbar, main.wide .stickbar { margin-left: -14px; margin-right: -14px; padding-left: 14px; padding-right: 14px; } }
