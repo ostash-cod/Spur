@@ -643,11 +643,27 @@ async function deleteWithConfirm(kind, item, path) {
   }
 }
 
+/** Liest die Tabelle aus daten/lexware-kunden.md: | Lexware-ID | Kd-Nr. | Name | Straße | PLZ | Ort | E-Mail | archiviert | */
+function parseLexwareList(md) {
+  const out = [];
+  for (const line of md.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('|')) continue;
+    const c = t.replace(/^\||\|$/g, '').split('|').map((x) => x.trim().replace(/\\([_*|\\])/g, '$1'));
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(c[0] ?? '')) continue;
+    if ((c[7] ?? '').toLowerCase() === 'ja') continue;
+    out.push({ lexware_id: c[0], customer_no: c[1], name: c[2], street: c[3], zip: c[4], city: c[5], email: c[6] });
+  }
+  return out;
+}
+
 async function kunden(main) {
   const [sites, customers] = await Promise.all([api('/sites?all=1'), api('/customers')]);
   const showArchived = sessionStorageGet('show-archived') === '1';
   const visibleSites = sites.filter((s) => showArchived || !s.archived);
-  const visibleCustomers = customers.filter((c) => showArchived || !c.archived);
+  // Kunden: oben nur aktive, die ruhenden (archivierten) stehen darunter und werden mit „Aktivieren“ wieder geweckt.
+  const visibleCustomers = customers.filter((c) => !c.archived);
+  const sleepingCustomers = customers.filter((c) => c.archived);
 
   const rowFor = (s, withCustomer) =>
     h(
@@ -698,14 +714,14 @@ async function kunden(main) {
   const haendlerRows = visibleSites.filter((s) => s.kind === 'haendler').map((s) => rowFor(s, false));
 
   const customerSearch = h('input', { type: 'search', placeholder: 'Suchen: Name, Nummer, Ort, Telefon', 'aria-label': 'Kunden suchen', style: 'max-width:320px', oninput: () => filterCustomers() });
-  const customerRows = visibleCustomers.map((c) => {
+  const customerRowFor = (c) => {
     const row = h(
       'tr',
       { class: c.archived ? 'inaktiv' : '' },
       h('td', {}, c.customer_no ?? ''),
       h('td', {},
         h('strong', {}, c.name),
-        h('div', { class: 'hint', style: 'margin:0' }, [c.kind === 'privat' ? 'Privatperson' : 'Firma', c.contact_person ? `Ansprechpartner: ${c.contact_person}` : null].filter(Boolean).join(' · ')),
+        h('div', { class: 'hint', style: 'margin:0' }, [c.kind === 'privat' ? 'Privatperson' : 'Firma', c.lexware_id ? 'aus Lexware' : null, c.contact_person ? `Ansprechpartner: ${c.contact_person}` : null].filter(Boolean).join(' · ')),
       ),
       h('td', {}, c.street ?? (c.zip || c.city ? '' : c.address ?? ''), c.zip || c.city ? h('div', {}, [c.zip, c.city].filter(Boolean).join(' ')) : null),
       h('td', {},
@@ -727,19 +743,55 @@ async function kunden(main) {
               route();
             },
           },
-          c.archived ? 'Wiederherstellen' : 'Archivieren',
+          c.archived ? 'Aktivieren' : 'Archivieren',
         ),
         h('button', { class: 'small danger', onclick: () => deleteWithConfirm('Kunde', c, `/customers/${c.id}`) }, 'Löschen'),
       ),
     );
     row.dataset.search = [c.name, c.customer_no, c.city, c.zip, c.street, c.phone, c.email, c.contact_person].filter(Boolean).join(' ').toLowerCase();
     return row;
-  });
+  };
+  const customerRows = visibleCustomers.map(customerRowFor);
+  const sleepingRows = sleepingCustomers.map(customerRowFor);
+  const sleepingBox = h('details', { style: 'margin-top:18px;border-top:1px solid var(--linie);padding-top:12px' });
   const filterCustomers = () => {
     const q = customerSearch.value.trim().toLowerCase();
     for (const r of customerRows) r.style.display = !q || r.dataset.search.includes(q) ? '' : 'none';
+    let hits = 0;
+    for (const r of sleepingRows) {
+      const show = !q || r.dataset.search.includes(q);
+      r.style.display = show ? '' : 'none';
+      if (show) hits++;
+    }
+    if (q && hits) sleepingBox.open = true;
   };
+  // Kundenliste aus Lexware übernehmen: Datei daten/lexware-kunden.md wählen. Neue Kunden kommen als ruhend (archiviert) dazu.
+  const importInput = h('input', { type: 'file', accept: '.md,.txt,text/markdown,text/plain', style: 'display:none' });
+  importInput.addEventListener('change', async () => {
+    const file = importInput.files[0];
+    importInput.value = '';
+    if (!file) return;
+    try {
+      const list = parseLexwareList(await file.text());
+      if (!list.length) throw new Error('In der Datei steht keine Kundenliste von Lexware.');
+      if (!confirm(`${list.length} Kunden aus Lexware gefunden.\n\nNeue Kunden kommen als „ruhend“ dazu. Kunden, die es in Spur schon gibt, werden nur verknüpft (Nummer, Lexware-ID) und in leeren Feldern ergänzt. Nichts wird überschrieben.\n\nJetzt übernehmen?`)) return;
+      const r = await api('/customers/import-lexware', { method: 'POST', body: { customers: list } });
+      alert(`Fertig.\nNeu (ruhend): ${r.created}\nMit Lexware verknüpft: ${r.linked}\nSchon verknüpft: ${r.known}\nÜbersprungen: ${r.skipped}`);
+      route();
+    } catch (err) {
+      alert(err.message);
+    }
+  });
 
+  function sleepingBoxFill() {
+    if (!sleepingRows.length) return null;
+    sleepingBox.replaceChildren(
+      h('summary', { style: 'cursor:pointer;font-weight:600' }, `Ruhende Kunden (${sleepingRows.length}) – mit „Aktivieren“ wecken`),
+      h('p', { class: 'hint' }, 'Ruhende Kunden und ihre Baustellen sehen die Mitarbeiter in der App nicht. Zum Wecken: suchen und auf „Aktivieren“ klicken.'),
+      h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Nr.'), h('th', {}, 'Kunde'), h('th', {}, 'Adresse'), h('th', {}, 'Kontakt'), h('th', {}, 'Satz'), h('th', {}, 'Baust.'), h('th', {}, ''))), h('tbody', {}, sleepingRows)),
+    );
+    return sleepingBox;
+  }
   const jump = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   main.replaceChildren(
     h('h1', {}, 'Kunden und Projekte'),
@@ -752,12 +804,13 @@ async function kunden(main) {
     h(
       'div',
       { class: 'card', id: 'sec-kunden' },
-      h('div', { class: 'actions', style: 'justify-content:space-between;align-items:center;margin-bottom:10px' }, h('h2', { style: 'margin:0' }, 'Kunden'), h('button', { class: 'primary', onclick: () => customerDialog(null) }, 'Neuer Kunde')),
-      customerRows.length ? customerSearch : null,
+      h('div', { class: 'actions', style: 'justify-content:space-between;align-items:center;margin-bottom:10px' }, h('h2', { style: 'margin:0' }, 'Kunden'), h('div', { class: 'actions' }, h('button', { onclick: () => importInput.click() }, 'Aus Lexware übernehmen'), importInput, h('button', { class: 'primary', onclick: () => customerDialog(null) }, 'Neuer Kunde'))),
+      customerRows.length || sleepingRows.length ? customerSearch : null,
       customerRows.length
         ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Nr.'), h('th', {}, 'Kunde'), h('th', {}, 'Adresse'), h('th', {}, 'Kontakt'), h('th', {}, 'Satz'), h('th', {}, 'Baust.'), h('th', {}, ''))), h('tbody', {}, customerRows))
-        : h('p', { class: 'hint' }, 'Noch kein Kunde angelegt. Mit „Neuer Kunde“ legst du Firmen oder Privatpersonen an, mit „+ Baustelle“ hängst du eine Baustelle an den Kunden.'),
+        : h('p', { class: 'hint' }, sleepingRows.length ? 'Kein aktiver Kunde. Unten bei den ruhenden Kunden mit „Aktivieren“ wecken.' : 'Noch kein Kunde angelegt. Mit „Neuer Kunde“ legst du Firmen oder Privatpersonen an, mit „+ Baustelle“ hängst du eine Baustelle an den Kunden.'),
       h('p', { class: 'hint' }, 'Löschen geht nur, wenn nichts mehr daran hängt: Ein Kunde ohne Baustellen, eine Baustelle ohne gebuchte Zeiten. Sonst archivieren.'),
+      sleepingBoxFill(),
     ),
     h(
       'div',

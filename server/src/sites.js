@@ -135,6 +135,7 @@ export function registerSiteRoutes(app, { db, requireUser, requireAdmin, fetchIm
     email: r.email,
     hourly_rate: r.hourly_rate,
     archived: !!r.archived,
+    lexware_id: r.lexware_id ?? null,
     kind: r.kind ?? 'firma',
     ...Object.fromEntries(CUSTOMER_FIELDS.map((f) => [f, r[f] ?? null])),
     site_count: db.prepare('SELECT COUNT(*) AS n FROM sites WHERE customer_id = ?').get(r.id).n,
@@ -204,12 +205,76 @@ export function registerSiteRoutes(app, { db, requireUser, requireAdmin, fetchIm
     } catch (err) {
       return reply.code(400).send({ error: err.message });
     }
-    db.prepare(`UPDATE customers SET ${saveCols.map((k) => `${k} = ?`).join(', ')}, archived = ? WHERE id = ?`).run(
+    db.prepare(`UPDATE customers SET ${saveCols.map((k) => `${k} = ?`).join(', ')}, archived = ?, updated_at = ? WHERE id = ?`).run(
       ...saveCols.map((k) => c[k] ?? null),
       b.archived === undefined ? row.archived : b.archived ? 1 : 0,
+      new Date().toISOString(),
       id,
     );
     return customerRow(db.prepare('SELECT * FROM customers WHERE id = ?').get(id));
+  });
+
+  // Kunden aus der Lexware-Liste übernehmen (Chef lädt die Liste im Desktop hoch).
+  // Neue Kunden kommen archiviert dazu. Vorhandene werden nur verknüpft (Lexware-ID, Kundennummer) und in leere Felder ergänzt.
+  const normName = (s) => String(s ?? '').toLowerCase().replace(/[\s,.;]+/g, ' ').trim();
+  app.post('/api/customers/import-lexware', { preHandler: requireAdmin }, async (req, reply) => {
+    const list = req.body?.customers;
+    if (!Array.isArray(list) || !list.length || list.length > 500) return reply.code(400).send({ error: 'Liste fehlt oder ist zu groß (höchstens 500 Kunden)' });
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const clean = (v, max = 120) => (text(v, max) ?? '').replace(/[\s,]+$/, '') || null;
+    const all = db.prepare('SELECT * FROM customers').all();
+    const usedNos = new Set(all.map((c) => c.customer_no).filter(Boolean));
+    const res = { total: list.length, created: 0, linked: 0, known: 0, skipped: 0 };
+    const now = new Date().toISOString();
+    const fill = db.prepare(`UPDATE customers SET lexware_id = ?, customer_no = ?, street = ?, zip = ?, city = ?, email = ?, address = ?, updated_at = ? WHERE id = ?`);
+    const create = db.prepare(`INSERT INTO customers (name, address, email, kind, company, street, zip, city, country, customer_no, lexware_id, archived, updated_at) VALUES (?, ?, ?, 'firma', ?, ?, ?, ?, ?, ?, ?, 1, ?)`);
+    db.exec('BEGIN');
+    try {
+      for (const it of list) {
+        const lid = String(it?.lexware_id ?? '').toLowerCase();
+        const name = clean(it?.name, 200);
+        if (!uuid.test(lid) || !name) { res.skipped++; continue; }
+        let no = clean(it.customer_no, 20);
+        if (no && !/^[0-9A-Za-z-]{1,20}$/.test(no)) no = null;
+        let zip = clean(it.zip, 10);
+        if (zip && !/^[0-9A-Za-z -]{3,10}$/.test(zip)) zip = null;
+        let email = clean(it.email, 120);
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) email = null;
+        const street = clean(it.street), city = clean(it.city);
+        const built = [street, [zip, city].filter(Boolean).join(' ')].filter(Boolean).join(', ') || null;
+        let row = all.find((c) => c.lexware_id === lid);
+        const already = !!row;
+        if (!row && no) row = all.find((c) => !c.lexware_id && c.customer_no === no);
+        if (!row) {
+          const n = normName(name);
+          const same = all.filter((c) => !c.lexware_id && normName(c.name) === n);
+          row = same.find((c) => !c.archived) ?? same[0];
+        }
+        if (row) {
+          const keepNo = row.customer_no || (no && !usedNos.has(no) ? no : null);
+          if (keepNo) usedNos.add(keepNo);
+          const upd = {
+            street: row.street || street, zip: row.zip || zip, city: row.city || city, email: row.email || email,
+          };
+          const addr = row.address || built;
+          fill.run(lid, keepNo, upd.street ?? null, upd.zip ?? null, upd.city ?? null, upd.email ?? null, addr ?? null, now, row.id);
+          Object.assign(row, { lexware_id: lid, customer_no: keepNo, ...upd, address: addr });
+          if (already) res.known++; else res.linked++;
+          continue;
+        }
+        const useNo = no && !usedNos.has(no) ? no : null;
+        if (useNo) usedNos.add(useNo);
+        const country = zip && /^\d{5}$/.test(zip) ? 'Deutschland' : null;
+        const info = create.run(name, built, email, name.slice(0, 120), street, zip, city, country, useNo, lid, now);
+        all.push({ id: Number(info.lastInsertRowid), name, lexware_id: lid, customer_no: useNo, archived: 1 });
+        res.created++;
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return res;
   });
 
   // Löschen nur, wenn nichts mehr daran hängt. Sonst archivieren.
@@ -231,7 +296,7 @@ export function registerSiteRoutes(app, { db, requireUser, requireAdmin, fetchIm
     const radius = getSettings(db).site_radius_m;
     const all = req.user.role === 'admin' && req.query.all === '1';
     const rows = db
-      .prepare(`${SITE_SELECT} ${all ? '' : 'WHERE s.archived = 0 AND s.active = 1'} ORDER BY s.archived, (s.system IS NOT NULL), s.name COLLATE NOCASE`)
+      .prepare(`${SITE_SELECT} ${all ? '' : 'WHERE s.archived = 0 AND s.active = 1 AND COALESCE(c.archived, 0) = 0'} ORDER BY s.archived, (s.system IS NOT NULL), s.name COLLATE NOCASE`)
       .all();
     return rows.map((r) => siteRow(r, radius));
   });

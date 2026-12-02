@@ -624,3 +624,53 @@ test('Agenten-Schlüssel: nur lesen, nur abgegebene Zettel, ohne GPS-Punkte, spe
   assert.equal((await app2.inject({ method: 'DELETE', url: `/api/agent-keys/${made.id}`, headers: auth(at) })).statusCode, 200);
   assert.equal((await app2.inject({ url: '/api/agent/customers', headers: ag })).statusCode, 401);
 });
+
+test('Lexware-Import: neue Kunden archiviert, vorhandene nur verknüpft, Wiederholung ändert nichts', async () => {
+  const db2 = openDb(':memory:');
+  const a = createUser(db2, { name: 'Chef', role: 'admin' });
+  const w = createUser(db2, { name: 'Misha' });
+  const app2 = await buildApp({ db: db2 });
+  const tok = async (c) => (await app2.inject({ method: 'POST', url: '/api/login', payload: { code: c } })).json().token;
+  const at = await tok(a.code), wt = await tok(w.code);
+  const auth = (t) => ({ authorization: `Bearer ${t}` });
+  const weg = Number(db2.prepare("INSERT INTO customers (name, hourly_rate, street, zip, city) VALUES ('WEG Lilienstraße 77, 81669 München vertreten durch GFF Hausverwaltungs GmbH,', 55, NULL, NULL, NULL)").run().lastInsertRowid);
+  const site = Number(db2.prepare("INSERT INTO sites (customer_id, name, address, color) VALUES (?, 'Lilien', 'x', '#fff')").run(weg).lastInsertRowid);
+  const L = '11111111-2222-4333-8444-555555555555';
+  const body = { customers: [
+    { lexware_id: 'e5a5b4ec-3bdf-4d0d-a27d-273b30c9a779', customer_no: '10097', name: 'WEG Lilienstraße 77, 81669 München vertreten durch GFF Hausverwaltungs GmbH,', street: 'Heiglhofstraße 1a,', zip: '81377', city: 'München', email: '' },
+    { lexware_id: L, customer_no: '10103', name: 'Frau Antje Polack', street: 'Hohe Wurz 4', zip: '82343', city: 'Pöcking', email: 'antjepolack@gmx.de' },
+    { lexware_id: 'kaputt', customer_no: '1', name: 'X' },
+  ] };
+  // Mitarbeiter darf nicht importieren
+  assert.equal((await app2.inject({ method: 'POST', url: '/api/customers/import-lexware', headers: auth(wt), payload: body })).statusCode, 403);
+  const r1 = (await app2.inject({ method: 'POST', url: '/api/customers/import-lexware', headers: auth(at), payload: body })).json();
+  assert.deepEqual(r1, { total: 3, created: 1, linked: 1, known: 0, skipped: 1 });
+  const rows = db2.prepare('SELECT * FROM customers ORDER BY id').all();
+  assert.equal(rows.length, 2); // WEG nicht doppelt angelegt
+  assert.equal(rows[0].lexware_id, 'e5a5b4ec-3bdf-4d0d-a27d-273b30c9a779');
+  assert.equal(rows[0].customer_no, '10097');
+  assert.equal(rows[0].hourly_rate, 55);
+  assert.equal(rows[0].archived, 0);
+  assert.equal(rows[0].street, 'Heiglhofstraße 1a');
+  assert.equal(rows[1].archived, 1);
+  assert.equal(rows[1].city, 'Pöcking');
+  assert.equal(rows[1].address, 'Hohe Wurz 4, 82343 Pöcking');
+  // Wiederholung: nichts Neues
+  const r2 = (await app2.inject({ method: 'POST', url: '/api/customers/import-lexware', headers: auth(at), payload: body })).json();
+  assert.deepEqual(r2, { total: 3, created: 0, linked: 0, known: 2, skipped: 1 });
+  assert.equal(db2.prepare('SELECT COUNT(*) AS n FROM customers').get().n, 2);
+  // Mitarbeiter sehen die Baustelle des aktiven Kunden, nach dem Archivieren nicht mehr
+  assert.equal((await app2.inject({ url: '/api/sites', headers: auth(wt) })).json().some((s) => s.id === site), true);
+  await app2.inject({ method: 'PATCH', url: `/api/customers/${weg}`, headers: auth(at), payload: { archived: true } });
+  assert.equal((await app2.inject({ url: '/api/sites', headers: auth(wt) })).json().some((s) => s.id === site), false);
+  await app2.inject({ method: 'PATCH', url: `/api/customers/${weg}`, headers: auth(at), payload: { archived: false } });
+  assert.equal((await app2.inject({ url: '/api/sites', headers: auth(wt) })).json().some((s) => s.id === site), true);
+  // Werkstatt-Zugang liefert die neuen Felder
+  const made = (await app2.inject({ method: 'POST', url: '/api/agent-keys', headers: auth(at), payload: { label: 'W' } })).json();
+  const ag = (await app2.inject({ url: '/api/agent/customers', headers: auth(made.key) })).json();
+  const polack = ag.find((c) => c.customer_no === '10103');
+  assert.equal(polack.lexware_id, L);
+  assert.equal(polack.zip, '82343');
+  assert.equal(polack.archived, true);
+  assert.ok(polack.updated_at);
+});

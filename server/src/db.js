@@ -231,6 +231,10 @@ export function openDb(path = ':memory:') {
       if (col === 'note') splitOldAddresses(db);
     }
   }
+  // Verknüpfung mit Lexware: eindeutige Lexware-ID pro Kunde, Datum der letzten Änderung
+  if (!hasColumn('customers', 'lexware_id')) db.exec('ALTER TABLE customers ADD COLUMN lexware_id TEXT');
+  if (!hasColumn('customers', 'updated_at')) db.exec('ALTER TABLE customers ADD COLUMN updated_at TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS customers_lexware_id ON customers (lexware_id) WHERE lexware_id IS NOT NULL');
   // Schritt 3: Chef ändert, teilt und löscht Abschnitte. Gelöscht wird nur ausgeblendet (deleted_at).
   // chef_edited = 1: Das Handy darf den Abschnitt (oder Tag) nicht mehr überschreiben – die Änderung des Chefs gewinnt.
   if (!hasColumn('segments', 'deleted_at')) db.exec('ALTER TABLE segments ADD COLUMN deleted_at INTEGER');

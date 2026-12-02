@@ -49,7 +49,8 @@ export function registerAgentRoutes(app, { db, requireAdmin }) {
   }
 
   app.get('/api/agent/customers', { preHandler: requireAgent }, async () =>
-    db.prepare('SELECT id, name, email, hourly_rate, archived FROM customers ORDER BY name COLLATE NOCASE').all()
+    db.prepare(`SELECT id, lexware_id, customer_no, kind, salutation, first_name, last_name, company, contact_person, name, street, zip, city, country, phone, email, hourly_rate, archived,
+        created_at, COALESCE(updated_at, created_at) AS updated_at FROM customers ORDER BY name COLLATE NOCASE`).all()
       .map((c) => ({ ...c, archived: !!c.archived })),
   );
 
