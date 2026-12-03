@@ -1822,6 +1822,8 @@ async function tagesansicht(main, userId, dateStr) {
   if (!user) throw new Error('Mitarbeiter nicht gefunden');
   const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr ?? '') ? dateStr : toDateStr(new Date());
   const [yy, mm, dd] = date.split('-').map(Number);
+  let weekCust = ''; // Prüfmodus: Kunde merken, damit man in dieselbe Woche zurückkommt
+  try { weekCust = sessionStorage.getItem('spur-woche-kunde') || ''; } catch { /* egal */ }
   const from = new Date(yy, mm - 1, dd).getTime();
   const to = new Date(yy, mm - 1, dd + 1).getTime();
   const [days, sites, notes, photos, sheets] = await Promise.all([
@@ -1949,7 +1951,9 @@ async function tagesansicht(main, userId, dateStr) {
   if (notesCard) right.push(notesCard);
 
   main.replaceChildren(
-    h('p', { class: 'hint' }, h('a', { href: '#/mitarbeiter' }, '← Alle Mitarbeiter')),
+    h('p', { class: 'hint' },
+      h('a', { href: `#/woche/${userId}/${date}${weekCust ? `/${weekCust}` : ''}`, style: 'font-weight:600;margin-right:16px' }, `← Zurück zur Woche (KW ${isoWeek(new Date(yy, mm - 1, dd))})`),
+      h('a', { href: '#/mitarbeiter' }, '← Alle Mitarbeiter')),
     // Feste Leiste: Name und Tageswahl bleiben beim Scrollen oben stehen.
     h('div', { class: 'stickbar' },
       h('div', { class: 'whead', style: 'margin:0 0 10px' }, h('select', { class: 'wuser', 'aria-label': 'Mitarbeiter wechseln', onchange: (e) => (location.hash = `#/mitarbeiter/${e.target.value}/${date}`) },
@@ -1961,7 +1965,7 @@ async function tagesansicht(main, userId, dateStr) {
         picker,
         h('button', { onclick: () => go(1) }, 'Nächster Tag →'),
         h('button', { onclick: () => (location.hash = `#/mitarbeiter/${userId}/${toDateStr(new Date())}`) }, 'Heute'),
-        h('button', { onclick: () => (location.hash = `#/woche/${userId}/${date}`) }, '▦ Woche'),
+        h('button', { onclick: () => (location.hash = `#/woche/${userId}/${date}${weekCust ? `/${weekCust}` : ''}`) }, '▦ Woche'),
       ),
     ),
     h('div', { class: 'daygrid' },
@@ -2271,7 +2275,7 @@ async function woche(main, userArg, dateStr, custArg) {
       // Die Zeile mit den Wochentagen bleibt unter der festen Leiste stehen.
       h('div', { class: 'wgrid whdr', style: `grid-template-columns:${gridCols}` },
         h('div', { class: 'wsum' }, h('div', { class: 'hint' }, 'Woche'), h('strong', {}, fmtH(totalWork)), totalMoney ? h('div', {}, fmtEuro(totalMoney)) : null),
-        ...cols.map(({ pd, i }) => h('div', { class: `wday${pd.key === today ? ' today' : ''}`, onclick: () => (location.hash = `#/mitarbeiter/${user.id}/${pd.key}`), title: 'Tagesansicht öffnen' },
+        ...cols.map(({ pd, i }) => h('div', { class: `wday${pd.key === today ? ' today' : ''}`, onclick: () => { try { sessionStorage.setItem('spur-woche-kunde', cid ? String(cid) : ''); } catch { /* egal */ } location.hash = `#/mitarbeiter/${user.id}/${pd.key}`; }, title: 'Tagesansicht öffnen' },
           h('strong', {}, `${pad2(pd.d.getDate())} ${WEEKDAYS[i]}`),
           pd.list.length && !pd.submitted ? h('div', { class: 'hint', style: 'margin:0', title: 'Der Zettel dieses Tages ist noch nicht abgegeben' }, '● nicht abgegeben') : null,
           pcust && pd.blocks.some((b) => b.type === 'site' && b.site?.customer_id === cid)
