@@ -9,6 +9,7 @@ Mitarbeiter: Mykhaylo (Mischa) und Serhii (Sergii).
 
 ## Wo das Wissen liegt (nur bei Bedarf lesen, nicht alles auf einmal)
 - **Zentrale:** Google Drive `Zentrale/PROJEKTE.md` – alle Projekte, Wiedervorlage, Lexware-Stand.
+- **Wer, was, wohin:** Google Drive `Zentrale/Ich und Firma/` – `WLADI.md` (Person, Sprache, Diktierfehler), `FIRMA.md` (Team, Preise), `ZIELE.md`, `TECHNIK.md` (wo liegt was).
 - **Wer ist Wladi, Firma, Ziele, Technik:** Google Drive `Zentrale/Ich und Firma/` (WLADI.md, FIRMA.md, ZIELE.md, TECHNIK.md).
 - **Aufträge und Briefe zwischen Chats:** Google Drive `Spur App/` (z. B. `an-spur-chat.md`, `an-werkstatt.md`, `auftrag-*.md`).
 - **Agenten** (Info, Akquise, Bau, Beleg): laufen in Claude Code am PC, Ordner `Agentenwerkstatt` mit eigener `CLAUDE.md`. Von hier aus nicht erreichbar.
