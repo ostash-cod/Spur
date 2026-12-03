@@ -1918,12 +1918,16 @@ async function tagesansicht(main, userId, dateStr) {
             : null,
         );
       })
-    : [h('div', { class: 'card placeholder' }, 'An diesem Tag wurde nichts aufgezeichnet.')];
-  if (sheetCard) cards.unshift(sheetCard);
+    : [h('div', { class: 'card placeholder' }, sheets.length
+        ? 'An diesem Tag wurde nichts aufgezeichnet. Der Zettel ist trotzdem abgegeben (rechts).'
+        : 'Nichts aufgezeichnet und kein Zettel abgegeben. Das kann ein freier Tag, Urlaub, krank oder ein vergessener Tag sein.')];
+  // Rechte Spalte: Zettel, Hinweise, Notizen und Fotos. Links bleiben die Balken.
+  const right = [];
+  if (sheetCard) right.push(sheetCard);
   // Eigener Tag ohne Zettel (die Handy-App sperrt Tage nach 7 Tagen): Zettel aus den aufgezeichneten Zeiten anlegen.
   // Bei Mitarbeitern gibt es das bewusst nicht: ihre Zeiten sind erst sichtbar, wenn sie den Tag selbst abgeben.
   else if (userId === me.id && days.length && days.every((d) => d.ended_at != null)) {
-    cards.unshift(h('div', { class: 'card' },
+    right.push(h('div', { class: 'card' },
       h('h2', {}, 'Für diesen Tag ist noch kein Zettel abgegeben'),
       h('p', { class: 'hint' }, 'Der Zettel wird aus deinen aufgezeichneten Zeiten angelegt: Lücken zwischen Baustellen sind Fahrten, Zeiten auf 5 Minuten, Pause nach der Firmenregel. Kilometer und Fahrzeug trägst du danach unter „Zettel bearbeiten“ ein.'),
       h('button', {
@@ -1937,8 +1941,12 @@ async function tagesansicht(main, userId, dateStr) {
           }
         },
       }, 'Zettel für diesen Tag abgeben')));
+  } else if (days.length) {
+    right.push(h('div', { class: 'card' },
+      h('h2', {}, 'Zettel noch nicht abgegeben'),
+      h('p', { class: 'hint' }, `${user.name} hat diesen Tag noch nicht abgegeben. Der Zettel (mit Kilometern und Pause) fehlt also noch, bis dahin ist der Tag für Berichte und den Agenten nicht vollständig.`)));
   }
-  if (notesCard) cards.push(notesCard);
+  if (notesCard) right.push(notesCard);
 
   main.replaceChildren(
     h('p', { class: 'hint' }, h('a', { href: '#/mitarbeiter' }, '← Alle Mitarbeiter')),
@@ -1955,8 +1963,13 @@ async function tagesansicht(main, userId, dateStr) {
         h('button', { onclick: () => (location.hash = `#/mitarbeiter/${userId}/${toDateStr(new Date())}`) }, 'Heute'),
       ),
     ),
-    ...cards,
+    h('div', { class: 'daygrid' },
+      h('div', { class: 'dayleft' }, ...cards),
+      right.length ? h('div', { class: 'dayright' }, ...right) : null),
   );
+  main.classList.add('wide');
+  const bar = main.querySelector('.stickbar');
+  if (bar) main.style.setProperty('--stickh', `${bar.offsetHeight}px`);
 }
 
 // --- Wochenansicht pro Mitarbeiter (Vorbild Clockodo) ---------------------------------
@@ -2259,6 +2272,7 @@ async function woche(main, userArg, dateStr, custArg) {
         h('div', { class: 'wsum' }, h('div', { class: 'hint' }, 'Woche'), h('strong', {}, fmtH(totalWork)), totalMoney ? h('div', {}, fmtEuro(totalMoney)) : null),
         ...cols.map(({ pd, i }) => h('div', { class: `wday${pd.key === today ? ' today' : ''}`, onclick: () => (location.hash = `#/mitarbeiter/${user.id}/${pd.key}`), title: 'Tagesansicht öffnen' },
           h('strong', {}, `${pad2(pd.d.getDate())} ${WEEKDAYS[i]}`),
+          pd.list.length && !pd.submitted ? h('div', { class: 'hint', style: 'margin:0', title: 'Der Zettel dieses Tages ist noch nicht abgegeben' }, '● nicht abgegeben') : null,
           pcust && pd.blocks.some((b) => b.type === 'site' && b.site?.customer_id === cid)
             ? h('div', { class: 'hint', style: 'margin:0' }, billing.last_upto && pd.key <= billing.last_upto ? '✓ abgerechnet' : '● offen') : null)),
       ),
