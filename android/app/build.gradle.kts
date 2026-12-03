@@ -16,8 +16,25 @@ android {
         versionName = "0.10.24"
     }
 
+    // Eigener Signaturschluessel (liegt NICHT im Repo). Pfad und Passwort kommen aus
+    // Umgebungsvariablen SPUR_KEYSTORE und SPUR_KEYSTORE_PASSWORD (Alias: spur).
+    // Ohne diese Variablen wird mit dem normalen Debug-Schluessel gebaut (nur zum Testen,
+    // solche APKs duerfen NICHT veroeffentlicht werden).
+    val spurKeystore = System.getenv("SPUR_KEYSTORE")
+    if (spurKeystore != null) {
+        signingConfigs {
+            create("spur") {
+                storeFile = file(spurKeystore)
+                storePassword = System.getenv("SPUR_KEYSTORE_PASSWORD")
+                keyAlias = "spur"
+                keyPassword = System.getenv("SPUR_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
+            if (spurKeystore != null) signingConfig = signingConfigs.getByName("spur")
             // Zum Testen ohne https; die fertige Version nutzt nur https.
             manifestPlaceholders["usesCleartext"] = "true"
         }
