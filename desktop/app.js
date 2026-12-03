@@ -1961,6 +1961,7 @@ async function tagesansicht(main, userId, dateStr) {
         picker,
         h('button', { onclick: () => go(1) }, 'Nächster Tag →'),
         h('button', { onclick: () => (location.hash = `#/mitarbeiter/${userId}/${toDateStr(new Date())}`) }, 'Heute'),
+        h('button', { onclick: () => (location.hash = `#/woche/${userId}/${date}`) }, '▦ Woche'),
       ),
     ),
     h('div', { class: 'daygrid' },
@@ -2265,7 +2266,7 @@ async function woche(main, userArg, dateStr, custArg) {
         h('button', { 'aria-label': 'Woche vor', onclick: () => go(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 7)) }, '›')),
       h('h1', { style: 'margin:0' }, monthName, h('span', { class: 'wkw' }, ` / KW ${isoWeek(dates[3])}`)),
     )),
-    pcust ? prüfLeiste() : null,
+    ...(pcust ? [prüfLeiste()] : []),
     h('div', { class: 'card wcard' },
       // Die Zeile mit den Wochentagen bleibt unter der festen Leiste stehen.
       h('div', { class: 'wgrid whdr', style: `grid-template-columns:${gridCols}` },
