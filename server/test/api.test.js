@@ -726,3 +726,38 @@ test('Abrechnung: offene Tage, „bis hier abgerechnet“, Warnungen, Rückgäng
   b = (await app2.inject({ url, headers: auth(at) })).json();
   assert.equal(b.last_upto, '2026-11-03');
 });
+
+test('Chef legt Zettel aus dem Tag an: Fahrten aus Lücken, 5 Minuten, Pause, nicht doppelt, nicht in bestätigter Woche', async () => {
+  const db2 = openDb(':memory:');
+  const a = createUser(db2, { name: 'Chef', role: 'admin' });
+  const w = a; // der Chef arbeitet selbst
+  const m = createUser(db2, { name: 'Misha' });
+  const app2 = await buildApp({ db: db2 });
+  const tok = async (c) => (await app2.inject({ method: 'POST', url: '/api/login', payload: { code: c } })).json().token;
+  const at = await tok(a.code), wt = await tok(m.code);
+  const auth = (t) => ({ authorization: `Bearer ${t}` });
+  const cust = Number(db2.prepare("INSERT INTO customers (name, hourly_rate) VALUES ('K', 50)").run().lastInsertRowid);
+  const site = Number(db2.prepare("INSERT INTO sites (customer_id, name, address, color) VALUES (?, 'Bau', 'x', '#fff')").run(cust).lastInsertRowid);
+  const t0 = Date.parse('2026-11-20T06:00:00Z'); // 07:00 Berlin
+  const day = Number(db2.prepare('INSERT INTO days (user_id, client_id, started_at, ended_at) VALUES (?, ?, ?, ?)').run(w.id, 'dc-0000001', t0, t0 + 9 * 3600000).lastInsertRowid);
+  const seg = (n, kind, a1, b1) => db2.prepare('INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at, created_at) VALUES (?, ?, ?, ?, ?, ?, 1)').run(day, 'sc-000000' + n, kind === 'work' ? site : null, kind, t0 + a1 * 60000, t0 + b1 * 60000);
+  seg(1, 'work', 30, 240); seg(2, 'break', 240, 270); seg(3, 'work', 270, 500);
+  const post = (payload, t = at) => app2.inject({ method: 'POST', url: '/api/sheets/from-day', headers: auth(t), payload });
+  assert.equal((await post({ user_id: w.id, date: '2026-11-20' }, wt)).statusCode, 403);
+  assert.equal((await post({ user_id: m.id, date: '2026-11-20' })).statusCode, 403); // fremde Tage nicht
+  assert.equal((await post({ user_id: w.id, date: '2026-11-19' })).statusCode, 404);
+  const r = await post({ user_id: w.id, date: '2026-11-20' });
+  assert.equal(r.statusCode, 201);
+  const sh = (await app2.inject({ url: `/api/sheets?from=2026-11-20&to=2026-11-20&user_id=${w.id}`, headers: auth(at) })).json()[0];
+  assert.deepEqual(sh.lines.map((l) => l.kind), ['travel', 'work', 'break', 'work', 'travel']);
+  assert.equal(sh.lines[0].km, null);
+  assert.equal(sh.lines[1].site_id, site);
+  assert.equal(sh.pause_min, 45); // 9 h Dauer: Regel 45 Min
+  assert.equal(sh.end - sh.start, 9 * 3600000);
+  // Doppelt: 409
+  assert.equal((await post({ user_id: w.id, date: '2026-11-20' })).statusCode, 409);
+  // Bestätigte Woche bleibt gesperrt
+  db2.prepare('DELETE FROM sheets').run();
+  db2.prepare("INSERT INTO week_sheets (user_id, week_start, status, snapshot, sent_at) VALUES (?, '2026-11-16', 'confirmed', '{}', 1)").run(w.id);
+  assert.equal((await post({ user_id: w.id, date: '2026-11-20' })).statusCode, 409);
+});

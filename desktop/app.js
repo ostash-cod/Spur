@@ -1920,6 +1920,24 @@ async function tagesansicht(main, userId, dateStr) {
       })
     : [h('div', { class: 'card placeholder' }, 'An diesem Tag wurde nichts aufgezeichnet.')];
   if (sheetCard) cards.unshift(sheetCard);
+  // Eigener Tag ohne Zettel (die Handy-App sperrt Tage nach 7 Tagen): Zettel aus den aufgezeichneten Zeiten anlegen.
+  // Bei Mitarbeitern gibt es das bewusst nicht: ihre Zeiten sind erst sichtbar, wenn sie den Tag selbst abgeben.
+  else if (userId === me.id && days.length && days.every((d) => d.ended_at != null)) {
+    cards.unshift(h('div', { class: 'card' },
+      h('h2', {}, 'Für diesen Tag ist noch kein Zettel abgegeben'),
+      h('p', { class: 'hint' }, 'Der Zettel wird aus deinen aufgezeichneten Zeiten angelegt: Lücken zwischen Baustellen sind Fahrten, Zeiten auf 5 Minuten, Pause nach der Firmenregel. Kilometer und Fahrzeug trägst du danach unter „Zettel bearbeiten“ ein.'),
+      h('button', {
+        class: 'primary',
+        onclick: async () => {
+          try {
+            await api('/sheets/from-day', { method: 'POST', body: { user_id: userId, date } });
+            route();
+          } catch (e) {
+            alert(e.message);
+          }
+        },
+      }, 'Zettel für diesen Tag abgeben')));
+  }
   if (notesCard) cards.push(notesCard);
 
   main.replaceChildren(

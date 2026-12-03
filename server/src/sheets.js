@@ -44,6 +44,55 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     return { ok: true };
   });
 
+  // Chef: eigenen Zettel für einen Tag aus den aufgezeichneten Zeiten anlegen (die Handy-App sperrt Tage nach 7 Tagen). Wie in der Handy-App: Lücken zwischen Baustellen sind Fahrten,
+  // Zeiten auf 5 Minuten, Pause nach der Firmenregel. Kilometer kennt der Server nicht: sie bleiben leer und werden im Zettel ergänzt.
+  const MIN_TRAVEL_MS = 2 * 60000;
+  const round5 = (ms) => Math.floor((ms + 150000) / 300000) * 300000;
+  const pauseRule = (ms) => {
+    const h = ms / 3600000;
+    return h >= 10 ? 60 : h >= 7.5 ? 45 : h >= 5 ? 30 : h >= 2.5 ? 15 : 0;
+  };
+  app.post('/api/sheets/from-day', { preHandler: requireAdmin }, async (req, reply) => {
+    const b = req.body ?? {};
+    const userId = Number(b.user_id);
+    // Abmachung zum Datenschutz: Zeiten eines Mitarbeiters sind erst sichtbar, wenn er den Tag selbst abgibt. Der Chef legt nur seine eigenen Zettel an.
+    if (userId !== req.user.id) return reply.code(403).send({ error: 'Zettel anlegen geht nur für deine eigenen Tage. Mitarbeiter geben ihre Tage selbst ab.' });
+    if (!DATE_RE.test(b.date ?? '') || !db.prepare('SELECT 1 FROM users WHERE id = ?').get(userId)) return reply.code(400).send({ error: 'Mitarbeiter oder Datum ungültig' });
+    if (db.prepare('SELECT 1 FROM sheets WHERE user_id = ? AND date = ?').get(userId, b.date)) return reply.code(409).send({ error: 'Für diesen Tag gibt es schon einen Zettel. Bitte den bearbeiten.' });
+    const base = Date.parse(`${b.date}T00:00:00Z`);
+    const days = db.prepare('SELECT id, started_at, ended_at FROM days WHERE user_id = ? AND started_at >= ? AND started_at < ? ORDER BY started_at')
+      .all(userId, base - 86400000, base + 2 * 86400000).filter((d) => dateKey(d.started_at) === b.date);
+    if (!days.length) return reply.code(404).send({ error: 'An diesem Tag wurde nichts aufgezeichnet' });
+    if (days.some((d) => d.ended_at == null)) return reply.code(409).send({ error: 'Der Tag läuft noch oder wurde nicht beendet. Bitte zuerst den Tag beenden.' });
+    if (!touchWeek(db, userId, b.date)) return reply.code(409).send({ error: 'Diese Woche ist bestätigt und gesperrt' });
+
+    const lines = [];
+    let brk = 0;
+    for (const d of days) {
+      const segs = db.prepare("SELECT site_id, kind, started_at, ended_at FROM segments WHERE day_id = ? AND deleted_at IS NULL AND ended_at IS NOT NULL AND kind != 'travel' ORDER BY started_at").all(d.id);
+      let cursor = d.started_at;
+      for (const sg of segs) {
+        if (sg.started_at - cursor >= MIN_TRAVEL_MS) lines.push({ kind: 'travel', site_id: null, from: cursor, to: sg.started_at, km: null, vehicle: 'privat' });
+        const from = Math.max(sg.started_at, cursor);
+        const to = Math.max(from, sg.ended_at);
+        lines.push({ kind: sg.kind, site_id: sg.site_id ?? null, from, to, km: null, vehicle: null });
+        if (sg.kind === 'break') brk += to - from;
+        cursor = Math.max(cursor, sg.ended_at);
+      }
+      if (d.ended_at - cursor >= MIN_TRAVEL_MS) lines.push({ kind: 'travel', site_id: null, from: cursor, to: d.ended_at, km: null, vehicle: 'privat' });
+    }
+    const start = round5(days[0].started_at);
+    const end = Math.max(round5(Math.max(...days.map((d) => d.ended_at))), start);
+    const pause = Math.min(600, Math.round(Math.max(pauseRule(end - start), Math.floor(brk / 60000)) / 5) * 5);
+    const out = lines
+      .map((l) => ({ ...l, from: round5(l.from), to: round5(l.to) }))
+      .filter((l) => l.to > l.from);
+    const v = validate({ date: b.date, start, end, pause_min: pause, lines: out });
+    if (v.error) return reply.code(400).send({ error: v.error });
+    db.prepare('INSERT INTO sheets (user_id, date, submitted_at, data, updated_at) VALUES (?, ?, ?, ?, ?)').run(userId, b.date, Date.now(), v.data, Date.now());
+    return reply.code(201).send({ ok: true });
+  });
+
   // Chef: Zettel korrigieren (bleibt gleich aufgebaut, kein Änderungsverlauf). Gesperrte Wochen bleiben gesperrt.
   app.put('/api/sheets/:id', { preHandler: requireAdmin }, async (req, reply) => {
     const row = db.prepare('SELECT * FROM sheets WHERE id = ?').get(Number(req.params.id));
