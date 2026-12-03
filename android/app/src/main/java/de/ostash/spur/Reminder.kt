@@ -122,13 +122,13 @@ object Reminder {
         val open = PendingIntent.getActivity(
             ctx, 2, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val weekOpen = runCatching { lastWeekOpen(Db.get(ctx)) }.getOrDefault(false)
+        val weekOpen = runCatching { lastWeekOpen(Db.get(ctx)) || openSheetDays(Db.get(ctx)).isNotEmpty() }.getOrDefault(false)
         val bigText = "Dein Arbeitstag läuft noch nicht. Tag starten, heute frei oder später erinnern?" +
-            if (weekOpen) "\nDie letzte Woche ist noch nicht abgegeben (Berichte)." else ""
+            if (weekOpen) "\nEs fehlen noch Zettel (Tage ohne Abgabe)." else ""
         val n = NotificationCompat.Builder(ctx, channelFor(ctx, cfg))
             .setSmallIcon(android.R.drawable.ic_menu_recent_history)
             .setContentTitle("Spur: Tag starten?")
-            .setContentText(if (weekOpen) "Tag noch nicht gestartet. Letzte Woche ist noch offen." else "Dein Arbeitstag läuft noch nicht.")
+            .setContentText(if (weekOpen) "Tag noch nicht gestartet. Es fehlen noch Zettel." else "Dein Arbeitstag läuft noch nicht.")
             .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)

@@ -1865,7 +1865,7 @@ async function tagesansicht(main, userId, dateStr) {
         const label = (l) => (l.kind === 'work' ? siteById.get(l.site_id)?.name ?? 'Baustelle' : { travel: 'Fahrt', break: 'Pause', private: 'Privat' }[l.kind]);
         return h('div', { class: 'card' },
           h('h2', {}, `Zettel vom Mitarbeiter · ${fmtTime(sh.start)} bis ${fmtTime(sh.end)}`),
-          h('p', { class: 'hint' }, `Abgegeben ${fmtTime(sh.submitted_at)} Uhr `, h('button', { onclick: () => sheetEditDialog(sh, siteById, () => route()) }, 'Zettel bearbeiten')),
+          h('p', { class: 'hint' }, toDateStr(new Date(sh.submitted_at)) === sh.date ? `Abgegeben ${fmtTime(sh.submitted_at)} Uhr ` : `Nachgetragen am ${dmyShort(toDateStr(new Date(sh.submitted_at))).slice(0, 6)} um ${fmtTime(sh.submitted_at)} Uhr `, h('button', { onclick: () => sheetEditDialog(sh, siteById, () => route()) }, 'Zettel bearbeiten')),
           h('table', {}, h('tbody', {}, ...sh.lines.map((l) => h('tr', {},
             h('td', {}, `${fmtTime(l.from)} bis ${fmtTime(l.to)}`),
             h('td', {}, label(l)),

@@ -192,9 +192,26 @@ private fun hmOf(ms: Long) = hm.format(Instant.ofEpochMilli(ms).atZone(ZoneId.sy
 /** Montag der Woche, in der das Datum liegt, als Text. */
 fun weekStartOf(date: java.time.LocalDate): String = date.minusDays((date.dayOfWeek.value - 1).toLong()).toString()
 
-/** Ein Tag ist gesperrt, wenn er älter als 7 Tage ist oder seine Woche abgegeben wurde. */
+/**
+ * Ein Tag ist gesperrt, wenn seine Woche abgegeben wurde, oder wenn er älter als 7 Tage ist UND schon einen Zettel hat.
+ * Ein Tag ohne Zettel bleibt zum Abgeben offen, egal wie alt er ist (der Chef sieht ihn erst, wenn er abgegeben ist).
+ */
 fun isDayLocked(db: Db, date: java.time.LocalDate): Boolean =
-    date.isBefore(java.time.LocalDate.now().minusDays(7)) || db.isWeekClosed(weekStartOf(date))
+    db.isWeekClosed(weekStartOf(date)) ||
+        (date.isBefore(java.time.LocalDate.now().minusDays(7)) && db.sheetState(date.toString()) != null)
+
+/** Tage mit Aufzeichnung, aber ohne Zettel, deren Woche noch nicht abgegeben ist. Heute zählt nicht; die laufende Woche erst ab Freitag. */
+fun openSheetDays(db: Db, today: java.time.LocalDate = java.time.LocalDate.now()): List<java.time.LocalDate> {
+    val zone = ZoneId.systemDefault()
+    val thisMonday = java.time.LocalDate.parse(weekStartOf(today))
+    return (1..90).map { today.minusDays(it.toLong()) }.filter { d ->
+        if (!d.isBefore(thisMonday) && today.dayOfWeek.value < 5) return@filter false
+        if (db.isWeekClosed(weekStartOf(d))) return@filter false
+        val from = d.atStartOfDay(zone).toInstant().toEpochMilli()
+        val rows = db.daysOnDate(from, from + 86_400_000L)
+        rows.isNotEmpty() && rows.all { it.endedAt != null } && db.sheetState(d.toString()) == null
+    }.reversed()
+}
 
 /** Letzte Woche hatte Arbeitstage und wurde noch nicht abgegeben (für den Hinweis in der Morgen-Erinnerung). */
 fun lastWeekOpen(db: Db, today: java.time.LocalDate = java.time.LocalDate.now()): Boolean {
@@ -568,20 +585,16 @@ fun WeekSubmitButton(now: Long, siteMap: Map<Long, SiteRow>) {
     }
 }
 
-/** Ab Freitag: Tage dieser Woche, die gearbeitet wurden, aber noch keinen abgegebenen Zettel haben. */
+/** Offene Zettel: alle Tage mit Aufzeichnung ohne Zettel. Bleibt stehen, bis alle abgegeben sind. */
 @Composable
 fun UnsubmittedWarning(db: Db) {
-    val today = java.time.LocalDate.now()
-    if (today.dayOfWeek.value < 5) return
-    val zone = ZoneId.systemDefault()
-    val missing = (0 until today.dayOfWeek.value - 1).map { today.minusDays((it + 1).toLong()) }.filter { d ->
-        val from = d.atStartOfDay(zone).toInstant().toEpochMilli()
-        db.daysOnDate(from, from + 86_400_000L).isNotEmpty() && db.sheetState(d.toString()) == null && !isDayLocked(db, d)
-    }.reversed()
+    val missing = remember(System.currentTimeMillis() / 60_000L) { openSheetDays(db) }
     if (missing.isEmpty()) return
-    val names = missing.joinToString(", ") { it.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.GERMANY) }
+    val fmt = java.time.format.DateTimeFormatter.ofPattern("dd.MM.")
+    val shown = missing.take(6).joinToString(", ") { fmt.format(it) }
+    val more = if (missing.size > 6) " und ${missing.size - 6} weitere" else ""
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFFFE3E0)).padding(12.dp)) {
-        Text("Noch nicht abgegeben: $names", fontWeight = FontWeight.Bold, color = Color(0xFFB3261E))
-        Text("Wische nach links zu dem Tag und tippe „Zettel abgeben“.", fontSize = 13.sp)
+        Text("Zettel fehlen: $shown$more", fontWeight = FontWeight.Bold, color = Color(0xFFB3261E))
+        Text("Bitte abgeben. Wische nach links zu dem Tag und tippe „Zettel abgeben“.", fontSize = 13.sp)
     }
 }
