@@ -1,6 +1,6 @@
 // Kundenbericht (Stundennachweis) als PDF.
-// Aufbau laut Auftrag „Kundenbericht“: pro Tag eine Datumszeile und eine Blockzeile (alle Namen untereinander
-// in einer Zelle, die Werte Zeile für Zeile daneben, die Tagesnotiz einmal oben in der Zelle).
+// Aufbau: pro Tag ein Block. Das Datum steht in derselben Zeile wie die erste Arbeitskraft und ihre Zeiten,
+// weitere Namen darunter, die Werte Zeile für Zeile daneben, die Tagesnotiz einmal oben in der Zelle.
 import PDFDocument from 'pdfkit';
 
 const TZ = 'Europe/Berlin';
@@ -58,7 +58,7 @@ export const DEFAULT_OPTIONS = {
   totals: true,
   zero_days: false, // Tage ohne Arbeit zeigen
   weekend_color: true,
-  round_minutes: 0, // 0, 5, 10 oder 15 (aufrunden)
+  round_minutes: 0, // 0, 5, 10 oder 15: „Von“ und „Bis“ auf die nächsten X Minuten runden, daraus Dauer und Betrag
   orientation: 'auto', // auto, portrait, landscape
 };
 
@@ -76,9 +76,13 @@ function mergeOptions(input = {}) {
 // breaks: Pausen [{ userId, start, end }], notes: { 'YYYY-MM-DD': 'Text' }
 export function buildReportModel({ segments, breaks = [], customer, rate = null, issuer = {}, type = 'range', from, to, options, notes = {} }) {
   const o = mergeOptions(options);
-  const step = o.round_minutes;
+  // Erst die Uhrzeiten runden, dann rechnen: so passen „Von“, „Bis“, Stunden und Betrag zusammen.
+  // (Deutschland liegt immer ganze Stunden neben UTC, deshalb geht das Runden direkt auf den Millisekunden.)
+  const stepMs = o.round_minutes * 60000;
+  const snap = (x) => (stepMs ? { ...x, start: Math.round(x.start / stepMs) * stepMs, end: Math.round(x.end / stepMs) * stepMs } : x);
   const days = new Map(); // Tag -> Mitarbeiter -> Werte
-  for (const s of segments) {
+  for (const raw of segments) {
+    const s = snap(raw);
     if (!(s.end > s.start)) continue;
     const k = dateKey(s.start);
     if (k < from || k > to) continue;
@@ -92,7 +96,8 @@ export function buildReportModel({ segments, breaks = [], customer, rate = null,
     people.set(s.userId, p);
   }
   if (o.cols.pause) {
-    for (const b of breaks) {
+    for (const rawBreak of breaks) {
+      const b = snap(rawBreak);
       const p = days.get(dateKey(b.start))?.get(b.userId);
       if (!p) continue;
       const overlap = Math.min(b.end, p.end) - Math.max(b.start, p.start);
@@ -107,8 +112,7 @@ export function buildReportModel({ segments, breaks = [], customer, rate = null,
     const people = [...(days.get(k)?.values() ?? [])].sort((a, b) => a.name.localeCompare(b.name, 'de'));
     if (!people.length && !o.zero_days) continue;
     const persons = people.map((p) => {
-      const workMin = p.workMs / 60000;
-      const minutes = step ? Math.ceil(workMin / step - 1e-9) * step : Math.round(workMin);
+      const minutes = Math.round(p.workMs / 60000);
       const netto = round2(minutes / 60);
       const pause = round2(Math.round(p.breakMs / 60000) / 60);
       const freeNetto = round2(Math.round(p.freeMs / 60000) / 60);
@@ -167,7 +171,7 @@ const P_LINE = 12; // Zeilenhöhe Namen und Werte
 const N_LINE = 13; // Zeilenhöhe Notiz
 const F_TEXT = 9;
 const F_NOTE = 10;
-const WEIGHTS = { name: 2.4, von: 0.9, bis: 0.9, pause: 1, brutto: 1, netto: 1, rate: 1.1, amount: 1.3, note: 3.3 };
+const WEIGHTS = { date: 0, name: 1.7, von: 0.9, bis: 0.9, pause: 1, brutto: 1, netto: 1, rate: 1.1, amount: 1.3, note: 3.3 };
 
 function wrapText(doc, text, width) {
   const out = [];
@@ -203,7 +207,8 @@ function wrapText(doc, text, width) {
 export function renderReportPdf(model) {
   const o = model.options;
   const c = o.cols;
-  const cols = [{ key: 'name', title: c.names ? 'Datum / Arbeitskraft' : 'Datum' }];
+  const cols = [{ key: 'date', title: 'Datum' }];
+  if (c.names) cols.push({ key: 'name', title: 'Arbeitskraft' });
   if (c.times) cols.push({ key: 'von', title: 'Von' }, { key: 'bis', title: 'Bis' });
   if (c.pause) cols.push({ key: 'pause', title: 'Pause' });
   if (c.brutto) cols.push({ key: 'brutto', title: 'Brutto' });
@@ -211,7 +216,7 @@ export function renderReportPdf(model) {
   if (c.rate) cols.push({ key: 'rate', title: 'Satz' });
   if (c.amount) cols.push({ key: 'amount', title: 'Betrag' });
   if (c.note) cols.push({ key: 'note', title: 'Notiz' });
-  const landscape = o.orientation === 'landscape' || (o.orientation === 'auto' && cols.length >= 9);
+  const landscape = o.orientation === 'landscape' || (o.orientation === 'auto' && cols.length - (c.names ? 1 : 0) >= 9);
 
   const doc = new PDFDocument({
     size: 'A4',
@@ -232,15 +237,20 @@ export function renderReportPdf(model) {
   const left = 36;
   const contentW = pageW - 72;
   const limit = pageH - 48; // unterer Rand der Tabelle
+  // Die Datumsspalte ist so breit wie das Datum, den Rest teilen sich die anderen Spalten.
+  doc.font('Helvetica-Bold').fontSize(F_TEXT);
+  const dateW = doc.widthOfString('Mi. 00.00.0000') + 2 * PAD + 2;
+  // Ohne Namen, Zeiten usw. bleiben wenige Spalten übrig: auch dann füllt die Tabelle die ganze Breite.
   const totalWeight = cols.reduce((s, col) => s + WEIGHTS[col.key], 0);
   let x = left;
   for (const col of cols) {
-    col.w = (contentW * WEIGHTS[col.key]) / totalWeight;
+    col.w = col.key === 'date' ? (totalWeight ? dateW : contentW) : ((contentW - dateW) * WEIGHTS[col.key]) / totalWeight;
     col.x = x;
     x += col.w;
   }
   const noteCol = cols.find((col) => col.key === 'note');
-  const nameCol = cols[0];
+  const dateCol = cols[0];
+  const nameCol = cols.find((col) => col.key === 'name');
 
   const setFont = (bold, size = F_TEXT) => doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(size).fillColor('#000');
 
@@ -280,10 +290,17 @@ export function renderReportPdf(model) {
     for (const t of texts) {
       setFont(t.bold, t.size ?? F_TEXT);
       // Ausrichtung selbst berechnen: Mit „width“ bricht pdfkit Zeilen von sich aus um und überdruckt die nächste.
-      const w = doc.widthOfString(t.text);
+      let text = t.text;
+      let w = doc.widthOfString(text);
+      // Passt ein langer Name nicht in die Spalte: erst kleiner schreiben, dann kürzen.
+      if (t.fit && w > col.w - 2 * PAD) {
+        let size = t.size ?? F_TEXT;
+        while (w > col.w - 2 * PAD && size > 7) { setFont(t.bold, (size -= 0.5)); w = doc.widthOfString(text); }
+        while (w > col.w - 2 * PAD && text.length > 2) { text = `${text.slice(0, -2)}.`; w = doc.widthOfString(text); }
+      }
       const align = t.align ?? 'left';
       const tx = align === 'right' ? col.x + col.w - PAD - w : align === 'center' ? col.x + (col.w - w) / 2 : col.x + PAD;
-      doc.text(t.text, tx, cy + t.dy, { lineBreak: false });
+      doc.text(text, tx, cy + t.dy, { lineBreak: false });
     }
   };
   const drawRow = (cy, h, fill, perCol) => {
@@ -301,8 +318,6 @@ export function renderReportPdf(model) {
   };
   tableHeader();
 
-  const DATE_PAD = 3;
-  const DATE_H = P_LINE + 2 * DATE_PAD;
   const valueText = (col, p) => {
     switch (col.key) {
       case 'name': return p.name;
@@ -318,15 +333,14 @@ export function renderReportPdf(model) {
   };
   const alignOf = (col) => (col.key === 'name' || col.key === 'note' ? 'left' : col.key === 'von' || col.key === 'bis' ? 'center' : 'right');
 
-  // Eine Datumszeile plus Blockzeile zeichnen. persons/noteLines können leer sein (Fortsetzung).
+  // Höhe eines Tagesblocks: so hoch wie die Namen oder die Notiz.
+  const blockHeight = (persons, noteLines) => Math.max(persons.length * P_LINE, noteLines.length * N_LINE, P_LINE) + 2 * PAD;
+  // Einen Tag zeichnen. Datum, erste Arbeitskraft und ihre Zeiten stehen in derselben Zeile.
+  // persons/noteLines können leer sein (Fortsetzung auf der nächsten Seite).
   const drawDay = (row, fill, persons, noteLines, zero) => {
-    drawRow(y, DATE_H, fill, (col) => (col.key === 'name' ? [{ text: row.label, bold: true, dy: DATE_PAD }] : []));
-    y += DATE_H;
-    const lines = Math.max(persons.length, 1, 0);
-    const personsH = persons.length ? persons.length * P_LINE : zero ? P_LINE : 0;
-    const noteH = noteLines.length * N_LINE;
-    const blockH = Math.max(personsH, noteH, P_LINE) + 2 * PAD;
+    const blockH = blockHeight(persons, noteLines);
     drawRow(y, blockH, fill, (col) => {
+      if (col.key === 'date') return [{ text: row.label, bold: true, dy: PAD }];
       if (col.key === 'note') {
         return noteLines.map((t, i) => ({ text: t, size: F_NOTE, dy: PAD + i * N_LINE }));
       }
@@ -335,23 +349,17 @@ export function renderReportPdf(model) {
         if (col.key === 'amount') return [{ text: fmtEur(0), align: 'right', dy: PAD }];
         return [];
       }
-      return persons.map((p, i) => ({ text: valueText(col, p), align: alignOf(col), dy: PAD + i * P_LINE }));
+      return persons.map((p, i) => ({ text: valueText(col, p), align: alignOf(col), fit: col.key === 'name', dy: PAD + i * P_LINE }));
     });
-    void lines;
     y += blockH;
   };
 
-  let dayIndex = 0;
   for (const row of model.rows) {
-    const weekend = o.weekend_color && row.weekday >= 5;
-    const fill = weekend ? '#F9D6DC' : dayIndex % 2 === 0 ? '#FFFFFF' : '#EFEFEF';
-    dayIndex++;
+    const fill = o.weekend_color && row.weekday >= 5 ? '#F9D6DC' : '#FFFFFF';
     setFont(false, F_NOTE);
     const noteLines = noteCol && row.note ? wrapText(doc, row.note, noteCol.w - 2 * PAD - 1) : [];
     const zero = row.persons.length === 0;
-    const personsH = zero ? P_LINE : row.persons.length * P_LINE;
-    const blockH = Math.max(personsH, noteLines.length * N_LINE, P_LINE) + 2 * PAD;
-    const need = DATE_H + blockH;
+    const need = blockHeight(row.persons, noteLines);
     if (y + need <= limit) {
       drawDay(row, fill, row.persons, noteLines, zero);
       continue;
@@ -363,14 +371,15 @@ export function renderReportPdf(model) {
       continue;
     }
     // Der Block ist länger als eine ganze Seite: die Notiz wird auf mehrere Seiten verteilt, das Datum wiederholt sich.
+    const personsH = Math.max(row.persons.length, 1) * P_LINE;
     let rest = noteLines;
     let first = true;
     while (true) {
-      let avail = limit - y - DATE_H - 2 * PAD;
+      let avail = limit - y - 2 * PAD;
       const minLines = first ? Math.ceil(personsH / N_LINE) + 1 : 2;
       if (avail < minLines * N_LINE) {
         newPage();
-        avail = limit - y - DATE_H - 2 * PAD;
+        avail = limit - y - 2 * PAD;
       }
       const take = Math.max(1, Math.floor(avail / N_LINE));
       drawDay(row, fill, first ? row.persons : [], rest.slice(0, take), first && zero);
@@ -386,11 +395,14 @@ export function renderReportPdf(model) {
     const h = P_LINE + 2 * PAD;
     if (y + h > limit) newPage();
     drawRow(y, h, '#FFFFFF', (col) => {
-      if (col === nameCol) return [{ text: 'Gesamtsumme', bold: true, dy: PAD }];
+      if (col === dateCol) return [];
       if (col.key === 'netto') return [{ text: fmtH(model.totals.netto), bold: true, align: 'right', dy: PAD }];
       if (col.key === 'amount') return [{ text: fmtEur(model.totals.betrag), bold: true, align: 'right', dy: PAD }];
       return [];
     });
+    // „Gesamtsumme“ steht über Datum und Arbeitskraft hinweg.
+    const labelW = dateCol.w + (nameCol?.w ?? 0);
+    cell({ x: left, w: labelW }, y, h, '#FFFFFF', [{ text: 'Gesamtsumme', bold: true, dy: PAD }]);
     y += h;
   }
 

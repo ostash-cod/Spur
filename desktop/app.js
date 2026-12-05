@@ -258,15 +258,16 @@ async function berichte(main) {
     ['names', 'Namen'], ['times', 'Von und Bis'], ['pause', 'Pause'], ['brutto', 'Brutto'], ['netto', 'Netto'],
     ['rate', 'Satz (in der Tabelle)'], ['amount', 'Betrag'], ['note', 'Notiz'],
   ];
-  const DEFAULTS = { cols: { names: true, times: true, pause: true, brutto: true, netto: true, rate: false, amount: true, note: true }, rate_head: true, totals: true, zero_days: false, weekend_color: true, round_minutes: 0 };
+  const DEFAULTS = { cols: { names: true, times: true, pause: true, brutto: true, netto: true, rate: false, amount: true, note: true }, rate_head: true, totals: true, zero_days: false, weekend_color: true, round_minutes: 5 };
 
-  const customerSel = h('select', { id: 'rb-kunde' }, customers.map((c) => h('option', { value: c.id }, c.name)));
-  const typeSel = h('select', { id: 'rb-typ' }, h('option', { value: 'range' }, 'Von – Bis'), h('option', { value: 'week' }, 'Woche'), h('option', { value: 'month' }, 'Monat'), h('option', { value: 'open' }, 'Noch nicht abgerechnet'));
+  // Der Kunde ist beim Öffnen leer: so fällt sofort auf, wenn noch keiner (oder der falsche) gewählt ist.
+  const customerSel = h('select', { id: 'rb-kunde' }, h('option', { value: '' }, '– Bitte Kunde wählen –'), customers.map((c) => h('option', { value: c.id }, c.name)));
+  const typeSel = h('select', { id: 'rb-typ' }, h('option', { value: 'open' }, 'Noch nicht abgerechnet'), h('option', { value: 'range' }, 'Von – Bis'), h('option', { value: 'week' }, 'Woche'), h('option', { value: 'month' }, 'Monat'));
   const fromIn = h('input', { id: 'rb-von', type: 'date', value: ymd(new Date(today.getFullYear(), today.getMonth(), 1)) });
   const toIn = h('input', { id: 'rb-bis', type: 'date', value: ymd(today) });
   const dayIn = h('input', { id: 'rb-tag', type: 'date', value: ymd(today) });
   const monthIn = h('input', { id: 'rb-monat', type: 'month', value: `${today.getFullYear()}-${pad2(today.getMonth() + 1)}` });
-  const roundSel = h('select', { id: 'rb-runden' }, h('option', { value: 0 }, 'nicht aufrunden'), ...[5, 10, 15].map((m) => h('option', { value: m }, `auf ${m} Minuten aufrunden`)));
+  const roundSel = h('select', { id: 'rb-runden' }, h('option', { value: 0 }, 'minutengenau'), ...[5, 10, 15].map((m) => h('option', { value: m }, `Von und Bis auf ${m} Minuten runden`)));
   const checks = {};
   const checkBox = (key, label, on) => {
     const input = h('input', { type: 'checkbox', checked: on });
@@ -285,7 +286,7 @@ async function berichte(main) {
   const showPeriod = () => {
     const t = typeSel.value;
     openHint.textContent = '';
-    if (t === 'open') loadOpen();
+    opening = t === 'open' ? loadOpen() : Promise.resolve();
     periodBox.replaceChildren(
       ...(t === 'range' || t === 'open'
         ? [h('div', {}, h('label', { for: 'rb-von' }, 'Von'), fromIn), h('div', {}, h('label', { for: 'rb-bis' }, 'Bis'), toIn)]
@@ -296,11 +297,19 @@ async function berichte(main) {
   };
   // „Noch nicht abgerechnet“: Zeitraum = Tag nach der letzten Markierung bis zum letzten Arbeitstag (änderbar)
   const openHint = h('p', { class: 'hint', role: 'status' });
+  let opening = Promise.resolve();
+  let openSeq = 0;
   async function loadOpen() {
+    const seq = ++openSeq;
+    const id = customerSel.value;
+    // Erst leeren: sonst bliebe der Zeitraum des vorigen Kunden stehen.
+    fromIn.value = '';
+    toIn.value = '';
+    if (!id) return;
     openHint.textContent = 'Prüft, was offen ist …';
     try {
-      const b = await api(`/customers/${customerSel.value}/billing`);
-      if (typeSel.value !== 'open') return;
+      const b = await api(`/customers/${id}/billing`);
+      if (seq !== openSeq || typeSel.value !== 'open') return;
       if (!b.open_from) {
         openHint.textContent = b.last_upto ? `Nichts offen. Es ist schon bis ${dmyShort(b.last_upto)} abgerechnet.` : 'Bei diesem Kunden gibt es noch keine Arbeitstage.';
         return;
@@ -319,10 +328,7 @@ async function berichte(main) {
   typeSel.addEventListener('change', showPeriod);
   try {
     const pre = sessionStorage.getItem('spur-bericht-kunde');
-    if (pre && [...customerSel.options].some((o) => o.value === pre)) {
-      customerSel.value = pre;
-      typeSel.value = 'open';
-    }
+    if (pre && [...customerSel.options].some((o) => o.value === pre)) customerSel.value = pre;
     sessionStorage.removeItem('spur-bericht-kunde');
   } catch { /* ohne Vorauswahl */ }
   showPeriod();
@@ -338,7 +344,7 @@ async function berichte(main) {
   const applyOptions = (o) => {
     for (const [k] of COLS) checks[`col-${k}`].checked = !!o.cols?.[k];
     for (const k of ['rate_head', 'totals', 'zero_days', 'weekend_color']) checks[k].checked = !!o[k];
-    roundSel.value = String(o.round_minutes ?? 0);
+    roundSel.value = String(o.round_minutes ?? DEFAULTS.round_minutes);
   };
   // Einstellungen pro Kunde als Vorlage (in diesem Browser gespeichert)
   const tplKey = () => `spur-bericht-${customerSel.value}`;
@@ -355,12 +361,52 @@ async function berichte(main) {
   customerSel.addEventListener('change', loadTemplate);
   loadTemplate();
 
+  // Fehlt beim gewählten Kunden der Stundensatz, kann er gleich hier eingetragen werden.
+  const rateIn = h('input', { id: 'rb-satz', inputmode: 'decimal', placeholder: 'Betrag in € eintragen', class: 'is-missing', style: 'width:200px' });
+  const rateMsg = h('p', { class: 'error', style: 'margin:4px 0 0' });
+  const saveRate = async () => {
+    rateMsg.textContent = '';
+    const c = customers.find((x) => String(x.id) === customerSel.value);
+    const r = num(rateIn.value);
+    if (!c) return;
+    if (r === null || Number.isNaN(r) || r <= 0) return (rateMsg.textContent = 'Bitte den Betrag als Zahl eintragen, zum Beispiel 55.');
+    try {
+      await api(`/customers/${c.id}`, { method: 'PATCH', body: { hourly_rate: r } });
+      c.hourly_rate = r;
+      showRate();
+      status.className = 'hint ok';
+      status.textContent = `Stundensatz ${showNum(r)} € bei ${c.name} gespeichert.`;
+    } catch (ex) {
+      rateMsg.textContent = ex.message;
+    }
+  };
+  const rateBox = h('div', { class: 'missingbox', style: 'display:none' },
+    h('label', { for: 'rb-satz', class: 'missing' }, '⚠ Stundensatz fehlt (€ pro Stunde)'),
+    h('div', { class: 'actions', style: 'margin:0;align-items:center' }, rateIn, h('button', { type: 'button', onclick: saveRate }, 'Speichern')),
+    rateMsg);
+  const showRate = () => {
+    const c = customers.find((x) => String(x.id) === customerSel.value);
+    rateBox.style.display = c && c.hourly_rate == null ? '' : 'none';
+  };
+  rateIn.addEventListener('keydown', (e) => e.key === 'Enter' && saveRate());
+  customerSel.addEventListener('change', () => {
+    rateIn.value = '';
+    rateMsg.textContent = '';
+    status.textContent = '';
+    showRate();
+  });
+  showRate();
+
   const status = h('p', { class: 'hint', role: 'status' });
   const frame = h('iframe', { title: 'Vorschau Kundenbericht', style: 'width:100%;height:78vh;border:1px solid var(--linie);border-radius:8px;background:#fff;display:none' });
   let blobUrl = null;
 
   async function fetchReport(download) {
-    if (!customerSel.value) throw new Error('Bitte einen Kunden wählen. Es gibt noch keinen Kunden.');
+    if (!customerSel.value) throw new Error('Bitte zuerst einen Kunden wählen.');
+    if (typeSel.value === 'open') {
+      await opening;
+      if (!fromIn.value || !toIn.value) throw new Error(openHint.textContent || 'Bei diesem Kunden ist nichts offen.');
+    }
     const body = { customer_id: Number(customerSel.value), type: typeSel.value === 'open' ? 'range' : typeSel.value, ...reportPeriod(typeSel.value === 'open' ? 'range' : typeSel.value, { from: fromIn.value, to: toIn.value, day: dayIn.value, month: monthIn.value }), options: readOptions(), download };
     const res = await fetch('/api/reports/customer', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
     if (!res.ok) {
@@ -375,8 +421,10 @@ async function berichte(main) {
   const run = async (download) => {
     status.className = 'hint';
     status.textContent = 'Erstellt den Bericht …';
+    const forCustomer = customerSel.value;
     try {
       const { blob, name } = await fetchReport(download);
+      if (customerSel.value !== forCustomer) return;
       if (blobUrl) URL.revokeObjectURL(blobUrl);
       blobUrl = URL.createObjectURL(blob);
       if (download) {
@@ -395,6 +443,7 @@ async function berichte(main) {
     } catch (ex) {
       status.className = 'error';
       status.textContent = ex.message;
+      if (!download) { previewBox.style.display = 'none'; frame.removeAttribute('src'); }
     }
   };
 
@@ -415,8 +464,15 @@ async function berichte(main) {
   );
   let refreshTimer = null;
   const refreshIfOpen = (e) => {
-    if (previewBox.style.display === 'none' || e.target.closest?.('.actions')) return;
+    if (previewBox.style.display === 'none' || e.target.closest?.('.actions, .missingbox')) return;
     clearTimeout(refreshTimer);
+    // Anderer Kunde: die alte Vorschau sofort schließen, damit sie nicht für den neuen gehalten wird.
+    if (e.target === customerSel) {
+      closePreview();
+      if (!customerSel.value) return;
+      previewBox.style.display = 'block';
+      frame.style.display = 'none';
+    }
     refreshTimer = setTimeout(() => run(false), 400);
   };
   let formCard;
@@ -431,6 +487,8 @@ async function berichte(main) {
       h('h2', {}, 'Kundenbericht'),
       h('label', { for: 'rb-kunde' }, 'Kunde'),
       customerSel,
+      h('p', { class: 'hint', style: 'margin:4px 0 0' }, 'Kunde fehlt in der Liste? ', h('a', { href: '#/kunden' }, 'Unter „Kunden und Projekte“ anlegen oder aktivieren')),
+      rateBox,
       h('label', { for: 'rb-typ' }, 'Zeitraum'),
       typeSel,
       periodBox,
@@ -664,7 +722,10 @@ function showCode(name, code, reload) {
 
 
 // --- Kunden und Baustellen -------------------------------------------------
-const SITE_COLORS = ['#2E9E4F', '#7E57C2', '#1E88E5', '#FB8C00', '#00897B', '#D81B60', '#8D6E63', '#3949AB', '#7CB342', '#00ACC1'];
+const SITE_COLORS = [
+  '#2E9E4F', '#7E57C2', '#1E88E5', '#FB8C00', '#00897B', '#D81B60', '#8D6E63', '#3949AB', '#7CB342', '#00ACC1',
+  '#E53935', '#0D47A1', '#F48FB1', '#1B5E20', '#4FC3F7', '#8E0000', '#B39DDB', '#FF8A65', '#80CBC4', '#6A1B9A',
+];
 
 async function deleteWithConfirm(kind, item, path) {
   if (!confirm(`${kind} „${item.name}“ wirklich löschen? Das kann nicht rückgängig gemacht werden.`)) return;
@@ -760,7 +821,7 @@ async function kunden(main) {
       h('td', {},
         c.phone ? h('div', { style: 'white-space:nowrap' }, h('a', { href: `tel:${c.phone.replace(/[^0-9+]/g, '')}` }, c.phone)) : null,
         c.email ? h('div', { style: 'word-break:break-all' }, h('a', { href: `mailto:${c.email}` }, c.email)) : null),
-      h('td', { style: 'white-space:nowrap' }, c.hourly_rate == null ? '–' : `${showNum(c.hourly_rate)} €/h`),
+      h('td', { style: 'white-space:nowrap' }, c.hourly_rate == null ? (c.archived ? '–' : h('span', { class: 'missing' }, '⚠ Satz fehlt')) : `${showNum(c.hourly_rate)} €/h`),
       h('td', {}, String(c.site_count ?? 0)),
       h(
         'td',
@@ -1099,7 +1160,7 @@ function customerDialog(c) {
     phone: inp('k-tel', v.phone, { type: 'tel' }),
     email: inp('k-mail', v.email, { type: 'email' }),
     customer_no: inp('k-nr', v.customer_no, { placeholder: 'wie in LexOffice' }),
-    hourly_rate: inp('k-satz', showNum(v.hourly_rate), { inputmode: 'decimal', placeholder: 'zum Beispiel 55' }),
+    hourly_rate: inp('k-satz', showNum(v.hourly_rate), { inputmode: 'decimal', placeholder: 'Betrag in € eintragen' }),
     note: h('textarea', { id: 'k-notiz', rows: 2, style: 'width:100%;max-width:none' }, v.note ?? ''),
   };
   let kind = v.kind === 'privat' ? 'privat' : 'firma';
@@ -1114,6 +1175,14 @@ function customerDialog(c) {
     personBox.style.display = kind === 'privat' ? '' : 'none';
   };
   const err = h('p', { class: 'error' });
+  const rateWarn = h('p', { class: 'missing' }, '⚠ Stundensatz fehlt. Ohne ihn gibt es im Bericht keinen Betrag.');
+  const showRateWarn = () => {
+    const missing = f.hourly_rate.value.trim() === '';
+    rateWarn.style.display = missing ? '' : 'none';
+    f.hourly_rate.classList.toggle('is-missing', missing);
+  };
+  f.hourly_rate.addEventListener('input', showRateWarn);
+  showRateWarn();
   const d = openDialog(
     h('h2', {}, c ? 'Kunde bearbeiten' : 'Neuer Kunde'),
     h('div', { class: 'actions', style: 'margin:0 0 6px' }, ...kinds),
@@ -1122,7 +1191,8 @@ function customerDialog(c) {
     h('div', { class: 'row' }, field('Straße und Hausnummer', f.street, 3)),
     h('div', { class: 'row' }, field('PLZ', f.zip, 1), field('Ort', f.city, 2), field('Land', f.country, 1)),
     h('div', { class: 'row' }, field('Telefon', f.phone, 1), field('E-Mail (für Stundennachweise)', f.email, 2)),
-    h('div', { class: 'row' }, field('Kundennummer', f.customer_no, 1), field('Stundensatz in Euro', f.hourly_rate, 1)),
+    h('div', { class: 'row' }, field('Kundennummer', f.customer_no, 1), field('Stundensatz in € pro Stunde', f.hourly_rate, 1)),
+    rateWarn,
     h('label', { for: 'k-notiz' }, 'Notiz (optional)'),
     f.note,
     err,
@@ -1957,7 +2027,8 @@ async function tagesansicht(main, userId, dateStr) {
     // Feste Leiste: Name und Tageswahl bleiben beim Scrollen oben stehen.
     h('div', { class: 'stickbar' },
       h('div', { class: 'whead', style: 'margin:0 0 10px' }, h('select', { class: 'wuser', 'aria-label': 'Mitarbeiter wechseln', onchange: (e) => (location.hash = `#/mitarbeiter/${e.target.value}/${date}`) },
-        ...users.map((u) => h('option', { value: u.id, selected: u.id === user.id }, u.name)))),
+        ...users.map((u) => h('option', { value: u.id, selected: u.id === user.id }, u.name))),
+        h('h1', { class: 'dayname' }, new Date(yy, mm - 1, dd).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))),
       h(
         'div',
         { class: 'actions', style: 'margin:0;align-items:center' },
@@ -2041,6 +2112,7 @@ async function kunde(main, idArg) {
   const data = h('div', { class: 'card' },
     h('h2', {}, 'Daten'),
     h('p', {}, [c.customer_no ? `Kundennr. ${c.customer_no}` : null, c.kind === 'privat' ? 'Privatperson' : 'Firma', c.hourly_rate == null ? null : `${showNum(c.hourly_rate)} €/h`].filter(Boolean).join(' · ')),
+    c.hourly_rate == null ? h('p', { class: 'missing' }, '⚠ Stundensatz fehlt. Bitte unter „Bearbeiten“ eintragen.') : null,
     addr ? h('p', {}, addr) : null,
     c.phone ? h('p', {}, h('a', { href: `tel:${c.phone.replace(/[^0-9+]/g, '')}` }, c.phone)) : null,
     c.email ? h('p', {}, h('a', { href: `mailto:${c.email}` }, c.email)) : null,

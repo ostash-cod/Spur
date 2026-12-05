@@ -187,6 +187,13 @@ main.wide .wfootday { font-size: 0.92rem; }
 .rgrid .rform { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; }
 .rgrid iframe { width: 100%; height: calc(100vh - 110px) !important; min-height: 500px; }
 @media (max-width: 1000px) { .rgrid { grid-template-columns: 1fr; } .rgrid .rform { position: static; max-height: none; } }
+.missing { color: #b3261e; font-weight: 700; }
+p.missing { margin: 6px 0 0; }
+input.is-missing { border: 2px solid #b3261e; background: #fff4f3; }
+.missingbox { margin: 10px 0 4px; padding: 10px 12px; border: 2px solid #b3261e; border-radius: 8px; background: #fff4f3; }
+.missingbox label { margin-top: 0; }
+.missingbox .error:empty { display: none; }
+.stickbar .whead h1.dayname { margin: 0; font-size: 1.75rem; }
 button.linklike { background: none; border: 0; padding: 0; color: #5a4a00; text-decoration: underline; cursor: pointer; font: inherit; font-size: 13px; }
 
 /* Feste obere Leiste in Tages- und Wochenansicht: Name, Tag/Woche und Knöpfe bleiben beim Scrollen sichtbar */

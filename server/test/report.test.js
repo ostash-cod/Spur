@@ -65,10 +65,25 @@ test('Tage ohne Arbeit: nur mit Häkchen, dann jeder Kalendertag', () => {
   assert.equal(mit.rows[5].weekday, 6); // Sonntag 31.05.
 });
 
-test('Aufrunden auf 15 Minuten', () => {
-  const segments = [seg(1, 'A', '2026-05-27', '07:00', '08:05')];
-  const m = buildReportModel({ ...base, segments, options: { round_minutes: 15 } });
-  assert.equal(m.rows[0].persons[0].netto, 1.25);
+test('Runden: erst Von und Bis auf die nächsten 5 Minuten, daraus Stunden und Betrag', () => {
+  const segments = [seg(1, 'Wladi', '2026-05-26', '08:19', '13:35'), seg(1, 'Wladi', '2026-05-27', '10:03', '12:31')];
+  const m = buildReportModel({ ...base, segments, options: { round_minutes: 5 } });
+  assert.deepEqual(m.rows.map((r) => [r.persons[0].von, r.persons[0].bis, r.persons[0].netto, r.persons[0].betrag]), [
+    ['08:20', '13:35', 5.25, 288.75],
+    ['10:05', '12:30', 2.42, 133.1],
+  ]);
+  assert.deepEqual(m.totals, { netto: 7.67, betrag: 421.85 });
+  // Ohne Runden bleibt alles minutengenau
+  const genau = buildReportModel({ ...base, segments });
+  assert.equal(genau.rows[0].persons[0].von, '08:19');
+  assert.equal(genau.rows[0].persons[0].netto, 5.27);
+});
+
+test('Runden mit Pause: Netto plus Pause gleich Brutto, passend zu Von und Bis', () => {
+  const segments = [seg(1, 'A', '2026-05-27', '07:02', '12:01'), seg(1, 'A', '2026-05-27', '12:44', '16:03')];
+  const breaks = [{ userId: 1, start: T('2026-05-27', '12:01'), end: T('2026-05-27', '12:44') }];
+  const p = buildReportModel({ ...base, segments, breaks, options: { round_minutes: 5 } }).rows[0].persons[0];
+  assert.deepEqual([p.von, p.bis, p.netto, p.pause, p.brutto], ['07:00', '16:05', 8.33, 0.75, 9.08]);
 });
 
 test('Dateiname nach Schema', () => {

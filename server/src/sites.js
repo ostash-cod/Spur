@@ -12,6 +12,16 @@ export const SITE_COLORS = [
   '#3949AB', // Indigo
   '#7CB342', // Hellgrün
   '#00ACC1', // Cyan
+  '#E53935', // Rot
+  '#0D47A1', // Dunkelblau
+  '#F48FB1', // Rosa
+  '#1B5E20', // Dunkelgrün
+  '#4FC3F7', // Hellblau
+  '#8E0000', // Weinrot
+  '#B39DDB', // Flieder
+  '#FF8A65', // Koralle
+  '#80CBC4', // Mint
+  '#6A1B9A', // Dunkellila
 ];
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);

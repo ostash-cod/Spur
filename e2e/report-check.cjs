@@ -16,6 +16,7 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   const wt = (await (await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: w.code }) })).json()).token;
   const cust = await call('/customers', boss, { name: 'SN 26055', address: 'Lilienstraße 77, 82343 Pöcking', hourly_rate: 55 });
   const site = await call('/sites', boss, { name: 'Lilienstraße 77', customer_id: cust.id });
+  await call('/customers', boss, { name: 'Ohne Satz' });
   const day = await call('/days', wt, { client_id: 'day-e2e-0001', started_at: Date.UTC(2026, 4, 26, 5, 0), ended_at: Date.UTC(2026, 4, 26, 14, 0) });
   await call(`/days/${day.id}/segments`, wt, { segments: [{ client_id: 'seg-e2e-0001', site_id: site.id, kind: 'work', started_at: Date.UTC(2026, 4, 26, 5, 0), ended_at: Date.UTC(2026, 4, 26, 14, 0) }] });
 
@@ -28,6 +29,30 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   await page.fill('#code', code); await page.click('#login-form button'); await page.waitForSelector('table');
   await page.click('a[data-page=berichte]'); await page.waitForSelector('#rb-kunde');
   ok((await page.textContent('#rb-kunde')).includes('SN 26055'), 'Kunde steht in der Auswahl');
+  ok((await page.inputValue('#rb-kunde')) === '' && (await page.inputValue('#rb-typ')) === 'open', 'Beim Öffnen: Kunde leer, „Noch nicht abgerechnet“');
+  await page.click('text=Vorschau');
+  await page.waitForSelector('text=Bitte zuerst einen Kunden wählen.');
+  ok(await page.locator('iframe').isHidden(), 'ohne Kunde keine Vorschau');
+  // Kunde ohne Stundensatz: Warnung, Satz direkt eintragen
+  ok(await page.locator('.missingbox').isHidden(), 'ohne Kunde keine Satz-Warnung');
+  await page.selectOption('#rb-kunde', { label: 'Ohne Satz' });
+  ok(await page.locator('.missingbox').isVisible(), 'Stundensatz fehlt wird gezeigt');
+  await page.fill('#rb-satz', '48,5'); await page.click('.missingbox button');
+  await page.waitForSelector('text=gespeichert');
+  ok(await page.locator('.missingbox').isHidden(), 'nach dem Speichern ist die Warnung weg');
+  // „Noch nicht abgerechnet“ beim Kunden mit Arbeit: Zeitraum kommt von selbst, sofort Vorschau
+  await page.selectOption('#rb-kunde', { label: 'SN 26055' });
+  const [op] = await Promise.all([page.waitForResponse((r) => r.url().includes('/api/reports/customer')), page.click('text=Vorschau')]);
+  const ob = JSON.parse(op.request().postData());
+  ok(op.status() === 200 && ob.from === '2026-05-26' && ob.to === '2026-05-26' && ob.options.round_minutes === 5, 'Offener Zeitraum 26.05., auf 5 Minuten');
+  // Kunde ohne Arbeit: kein alter Zeitraum, keine Vorschau
+  await page.selectOption('#rb-kunde', { label: 'Ohne Satz' });
+  await page.waitForTimeout(800);
+  ok((await page.inputValue('#rb-von')) === '' && (await page.locator('iframe').isHidden()), 'nichts offen: Zeitraum leer, alte Vorschau weg');
+  await page.selectOption('#rb-kunde', { label: 'SN 26055' });
+  await page.selectOption('#rb-typ', 'range');
+  await page.waitForTimeout(600);
+  if (await page.locator('button:has-text("Vorschau schließen")').isVisible()) await page.click('button:has-text("Vorschau schließen")');
 
   await page.fill('#rb-von', '2026-05-26'); await page.fill('#rb-bis', '2026-05-31');
   const [res] = await Promise.all([page.waitForResponse((r) => r.url().includes('/api/reports/customer')), page.click('text=Vorschau')]);
@@ -64,6 +89,7 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   ok(name === 'SN 26055, Lilienstraße 77, 26.05. bis 31.05.2026.pdf', 'Dateiname: ' + name);
   await page.click('text=Einstellungen für diesen Kunden merken');
   await page.reload(); await page.click('a[data-page=berichte]'); await page.waitForSelector('#rb-kunde');
+  await page.selectOption('#rb-kunde', { label: 'SN 26055' });
   ok(!(await page.isChecked('label:has-text("Pause") input')), 'Vorlage pro Kunde wird wieder geladen');
   await page.screenshot({ path: '/tmp/berichte.png', fullPage: true });
   ok(errors.length === 0, 'keine Fehler im Browser ' + errors.join('|'));
