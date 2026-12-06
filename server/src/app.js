@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
 import { registerSiteRoutes } from './sites.js';
 import { registerReportRoutes } from './report-routes.js';
+import { registerReleaseRoutes } from './releases.js';
 import { registerNoteRoutes } from './notes.js';
 import { registerSheetRoutes } from './sheets.js';
 import { registerWeekSheetRoutes } from './weeksheets.js';
@@ -666,6 +667,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
 
   registerSiteRoutes(app, { db, requireUser, requireAdmin, fetchImpl });
   registerReportRoutes(app, { db, requireAdmin });
+  registerReleaseRoutes(app, { db, requireAdmin });
   registerNoteRoutes(app, { db, requireUser, requireAdmin, photoDir: PHOTO_DIR });
   registerSheetRoutes(app, { db, requireUser, requireAdmin });
   registerWeekSheetRoutes(app, { db, requireUser, requireAdmin });

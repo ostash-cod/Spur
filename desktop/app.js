@@ -415,13 +415,15 @@ async function berichte(main) {
   const frame = h('iframe', { title: 'Vorschau Kundenbericht', style: 'width:100%;height:78vh;border:1px solid var(--linie);border-radius:8px;background:#fff;display:none' });
   let blobUrl = null;
 
+  const reportBody = () => ({ customer_id: Number(customerSel.value), type: typeSel.value === 'open' ? 'range' : typeSel.value, ...reportPeriod(typeSel.value === 'open' ? 'range' : typeSel.value, { from: fromIn.value, to: toIn.value, day: dayIn.value, month: monthIn.value }), options: readOptions() });
+
   async function fetchReport(download) {
     if (!customerSel.value) throw new Error('Bitte zuerst einen Kunden wählen.');
     if (typeSel.value === 'open') {
       await opening;
       if (!fromIn.value || !toIn.value) throw new Error(openHint.textContent || 'Bei diesem Kunden ist nichts offen.');
     }
-    const body = { customer_id: Number(customerSel.value), type: typeSel.value === 'open' ? 'range' : typeSel.value, ...reportPeriod(typeSel.value === 'open' ? 'range' : typeSel.value, { from: fromIn.value, to: toIn.value, day: dayIn.value, month: monthIn.value }), options: readOptions(), download };
+    const body = { ...reportBody(), download };
     const res = await fetch('/api/reports/customer', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
     if (!res.ok) {
       if (res.status === 401) signOutLocally();
@@ -476,6 +478,77 @@ async function berichte(main) {
     ),
     frame,
   );
+  // Freigeben: Zettel fest speichern (Archiv). Danach gilt der Zeitraum als abgerechnet, und der Agent kann ihn abholen.
+  const archiveBox = h('div', { class: 'card', style: 'margin-top:16px' });
+  const archiveStatus = {
+    freigegeben: 'freigegeben, wartet auf Rechnung',
+    entwurf: 'Entwurf in LexOffice angelegt',
+    abgerechnet: 'abgerechnet',
+  };
+  const loadArchive = async () => {
+    try {
+      const list = await api('/releases');
+      const act = (label, fn, cls = 'small') => h('button', { class: cls, type: 'button', onclick: fn }, label);
+      const reload = () => loadArchive();
+      const fail = (ex) => alert(ex.message);
+      archiveBox.replaceChildren(
+        h('h2', {}, 'Archiv: freigegebene Zettel'),
+        h('p', { class: 'hint' }, 'Jeder Zettel hat eine eigene Nummer (SN). Er ist fest abgelegt und ändert sich nicht mehr. Der Agent holt „freigegeben“ ab, legt in LexOffice einen Entwurf an und meldet das. Wenn du die Rechnung fertig hast, trägst du hier ihre Nummer ein.'),
+        list.length === 0
+          ? h('p', { class: 'hint' }, 'Noch kein Zettel freigegeben.')
+          : h('table', {},
+              h('thead', {}, h('tr', {}, ...['Nummer', 'Kunde', 'Zeitraum', 'Status', 'Rechnung', ''].map((t) => h('th', {}, t)))),
+              h('tbody', {}, ...list.map((r) => h('tr', {},
+                h('td', {}, r.sn),
+                h('td', {}, r.customer_name),
+                h('td', {}, `${dmyShort(r.from_date)} – ${dmyShort(r.to_date)}`),
+                h('td', {}, archiveStatus[r.status] ?? r.status),
+                h('td', {}, r.invoice_no ?? ''),
+                h('td', {},
+                  act('PDF', () => openPdf(`/releases/${r.id}/pdf`, `Stundennachweis ${r.sn}`).catch(fail)),
+                  r.status === 'freigegeben' ? act('Entwurf ist angelegt', async () => {
+                    if (!confirm('Hast du (oder der Agent) in LexOffice schon einen Entwurf angelegt? Dann holt der Agent diesen Zettel nicht noch einmal.')) return;
+                    try { await api(`/releases/${r.id}`, { method: 'PATCH', body: { status: 'entwurf' } }); reload(); } catch (ex) { fail(ex); }
+                  }) : null,
+                  r.status !== 'abgerechnet' ? act('Rechnungsnummer eintragen', async () => {
+                    const no = prompt(`Rechnungsnummer aus LexOffice für ${r.sn} (zum Beispiel RE0123):`);
+                    if (!no || !no.trim()) return;
+                    try { await api(`/releases/${r.id}`, { method: 'PATCH', body: { invoice_no: no.trim() } }); reload(); } catch (ex) { fail(ex); }
+                  }) : null,
+                  r.status === 'freigegeben' ? act('Zurückziehen', async () => {
+                    if (!confirm(`Zettel ${r.sn} zurückziehen? Der Zeitraum ist dann wieder „noch nicht abgerechnet“.`)) return;
+                    try { await api(`/releases/${r.id}`, { method: 'DELETE' }); reload(); if (typeSel.value === 'open') showPeriod(); } catch (ex) { fail(ex); }
+                  }) : null,
+                ),
+              ))),
+            ),
+      );
+    } catch (ex) { archiveBox.replaceChildren(h('h2', {}, 'Archiv: freigegebene Zettel'), h('p', { class: 'error' }, ex.message)); }
+  };
+  const releaseReport = () => {
+    if (!customerSel.value) { status.className = 'error'; status.textContent = 'Bitte zuerst einen Kunden wählen.'; return; }
+    const cname = customerSel.selectedOptions[0]?.textContent ?? 'diesen Kunden';
+    const d = openDialog(
+      h('h2', {}, 'Zettel freigeben?'),
+      h('p', {}, `Der Zettel für ${cname} wird fest abgelegt und bekommt eine Nummer. Der Zeitraum gilt danach als abgerechnet.`),
+      h('p', { class: 'hint' }, 'Der Agent kann ihn dann abholen und einen Rechnungsentwurf machen. Solange noch kein Entwurf angelegt ist, kannst du ihn im Archiv zurückziehen.'),
+      h('div', { class: 'actions', style: 'margin-top:14px' },
+        h('button', { class: 'primary', onclick: async (e) => {
+          e.target.disabled = true;
+          try {
+            if (typeSel.value === 'open') await opening;
+            const r = await api('/reports/release', { method: 'POST', body: reportBody() });
+            d.close();
+            status.className = 'hint ok';
+            status.textContent = `Freigegeben als ${r.sn}. Du findest ihn unten im Archiv.`;
+            loadArchive();
+            if (typeSel.value === 'open') showPeriod();
+          } catch (ex) { e.target.disabled = false; d.close(); status.className = 'error'; status.textContent = ex.message; }
+        } }, 'Ja, freigeben'),
+        h('button', { onclick: () => d.close() }, 'Abbrechen')),
+    );
+  };
+  loadArchive();
   let refreshTimer = null;
   const refreshIfOpen = (e) => {
     if (previewBox.style.display === 'none' || e.target.closest?.('.actions, .missingbox')) return;
@@ -517,12 +590,14 @@ async function berichte(main) {
         { class: 'actions', style: 'margin-top:16px' },
         h('button', { class: 'primary', type: 'button', onclick: () => run(false) }, 'Vorschau'),
         h('button', { type: 'button', onclick: () => run(true) }, 'PDF speichern'),
+        h('button', { type: 'button', onclick: () => releaseReport() }, 'Freigeben …'),
         h('button', { type: 'button', class: 'small', onclick: () => { storage('set', tplKey(), JSON.stringify(readOptions())); status.className = 'hint ok'; status.textContent = 'Einstellungen für diesen Kunden gemerkt.'; } }, 'Einstellungen für diesen Kunden merken'),
       ),
       status,
     ),
     previewBox,
     ),
+    archiveBox,
   );
   formCard = main.querySelector('.card');
   formCard.addEventListener('change', refreshIfOpen);
@@ -2914,7 +2989,7 @@ async function einstellungen(main) {
           : h('table', { style: 'margin:6px 0 10px' },
               h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Erstellt'), h('th', {}, 'Zuletzt benutzt'), h('th', {}, 'Status'), h('th', {}, ''))),
               h('tbody', {}, ...keys.map((k) => h('tr', {},
-                h('td', {}, k.label),
+                h('td', {}, k.label, k.can_mark ? ' (darf Entwurf melden)' : ''),
                 h('td', {}, fmtAgentDate(k.created_at)),
                 h('td', {}, fmtAgentDate(k.last_used_at)),
                 h('td', {}, k.revoked_at ? `gesperrt am ${fmtAgentDate(k.revoked_at)}` : 'aktiv'),
@@ -2934,8 +3009,10 @@ async function einstellungen(main) {
     h('div', { class: 'actions' }, h('button', { onclick: async () => {
       const label = prompt('Name für den Schlüssel (zum Beispiel Werkstatt):', 'Werkstatt');
       if (!label) return;
+      // Nur wenn der Agent „Entwurf angelegt“ melden soll. Mehr kann auch dieser Schlüssel nicht schreiben.
+      const canMark = confirm('Soll dieser Schlüssel zusätzlich „Entwurf angelegt“ melden dürfen?\n\nOK = ja (damit der Agent keinen Zettel doppelt abrechnet).\nAbbrechen = nein, nur lesen.');
       try {
-        const made = await api('/agent-keys', { method: 'POST', body: { label } });
+        const made = await api('/agent-keys', { method: 'POST', body: { label, can_mark: canMark } });
         const d = openDialog(
           h('h2', {}, 'Dein Schlüssel'),
           h('p', { class: 'hint' }, 'Kopiere ihn jetzt. Danach ist er nicht mehr zu sehen. Am PC: Systemsteuerung, Umgebungsvariablen, neue Benutzervariable SPUR_KEY.'),

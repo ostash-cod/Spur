@@ -4,25 +4,26 @@ import { buildReportModel, isDateKey, daysBetween, loadCustomerSegments, renderR
 
 const KM_RATE = 0.5;
 
-export function registerReportRoutes(app, { db, requireAdmin }) {
-  // Kundenbericht als PDF. Body: { customer_id, type: 'week'|'month'|'range', from, to, options, download }
-  app.post('/api/reports/customer', { preHandler: requireAdmin }, async (req, reply) => {
-    const b = req.body ?? {};
+/**
+ * Baut den Kundenbericht. Ergebnis: { error, code } oder { model, pdf, name, type, customer }.
+ * Body: { customer_id, type: 'week'|'month'|'range', from, to, options }
+ */
+export async function buildCustomerReport(db, b, extra = {}) {
+  const fail = (code, error) => ({ code, error });
+  {
     const type = ['week', 'month', 'range'].includes(b.type) ? b.type : 'range';
     if (!isDateKey(b.from) || !isDateKey(b.to) || b.to < b.from) {
-      return reply.code(400).send({ error: 'Zeitraum ungültig (von und bis als Datum)' });
+      return fail(400, 'Zeitraum ungültig (von und bis als Datum)');
     }
-    if (daysBetween(b.from, b.to).length > 370) return reply.code(400).send({ error: 'Der Zeitraum darf höchstens ein Jahr lang sein' });
+    if (daysBetween(b.from, b.to).length > 370) return fail(400, 'Der Zeitraum darf höchstens ein Jahr lang sein');
     const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(b.customer_id));
-    if (!customer) return reply.code(404).send({ error: 'Kunde nicht gefunden' });
+    if (!customer) return fail(404, 'Kunde nicht gefunden');
 
     const options = b.options ?? {};
     const rate = customer.hourly_rate ?? null;
     const wantsMoney = options.cols?.amount ?? true;
     if (rate == null && (wantsMoney || options.cols?.rate)) {
-      return reply.code(400).send({
-        error: 'Für diesen Kunden ist noch kein Stundensatz eingetragen. Bitte unter „Kunden und Projekte“ nachtragen oder Satz und Betrag abschalten.',
-      });
+      return fail(400, 'Für diesen Kunden ist noch kein Stundensatz eingetragen. Bitte unter „Kunden und Projekte“ nachtragen oder Satz und Betrag abschalten.');
     }
     const address =
       customer.address ||
@@ -52,11 +53,11 @@ export function registerReportRoutes(app, { db, requireAdmin }) {
     });
     // Anfahrt: pro Arbeitstag eine Fahrt Firma → Kunde → Firma. Fahrzeit nach Google (zum Stundensatz), Kilometer mit 0,50 € pro km.
     if (options.travel) {
-      if (!address) return reply.code(400).send({ error: 'Für die Anfahrt fehlt die Adresse des Kunden oder seiner Baustelle. Bitte bei „Kunden und Projekte“ eintragen.' });
-      if (rate == null) return reply.code(400).send({ error: 'Für die Anfahrt braucht der Kunde einen Stundensatz.' });
+      if (!address) return fail(400, 'Für die Anfahrt fehlt die Adresse des Kunden oder seiner Baustelle. Bitte bei „Kunden und Projekte“ eintragen.');
+      if (rate == null) return fail(400, 'Für die Anfahrt braucht der Kunde einen Stundensatz.');
       const origin = company.address || 'Keltenstraße 31, 82343 Pöcking';
       let one;
-      try { one = await legFull(db, origin, address); } catch (e) { return reply.code(400).send({ error: `Anfahrt: ${e.message}` }); }
+      try { one = await legFull(db, origin, address); } catch (e) { return fail(400, `Anfahrt: ${e.message}`); }
       const minutes = one.minutes * 2;
       const km = Math.round(one.km * 2 * 10) / 10;
       const days = model.rows.filter((r) => r.persons.length).map((r) => ({
@@ -68,8 +69,20 @@ export function registerReportRoutes(app, { db, requireAdmin }) {
       const sum = (k) => Math.round(days.reduce((a, d) => a + d[k], 0) * 100) / 100;
       model.travel = { origin, destination: address, kmRate: KM_RATE, days, totals: { personMinutes: days.reduce((a, d) => a + d.minutes * d.persons, 0), km: sum('km'), timeAmount: sum('timeAmount'), kmAmount: sum('kmAmount') } };
     }
+    Object.assign(model, extra);
     const pdf = await renderReportPdf(model);
     const name = reportFileName(model, type, b.from, b.to);
+    return { model, pdf, name, type, customer };
+  }
+}
+
+export function registerReportRoutes(app, { db, requireAdmin }) {
+  // Kundenbericht als PDF. Body: { customer_id, type: 'week'|'month'|'range', from, to, options, download }
+  app.post('/api/reports/customer', { preHandler: requireAdmin }, async (req, reply) => {
+    const b = req.body ?? {};
+    const r = await buildCustomerReport(db, b);
+    if (r.error) return reply.code(r.code).send({ error: r.error });
+    const { pdf, name } = r;
     reply.header('Content-Type', 'application/pdf');
     reply.header('Content-Disposition', `${b.download ? 'attachment' : 'inline'}; filename="bericht.pdf"; filename*=UTF-8''${encodeURIComponent(name)}.pdf`);
     return reply.send(pdf);

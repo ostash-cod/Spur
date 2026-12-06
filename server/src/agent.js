@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { hashToken } from './auth.js';
 import { mondayOfDate } from './weeksheets.js';
+import { listReleases, releaseDetail } from './releases.js';
 
 // Zugang für Agenten (Claude Code in der Werkstatt): NUR LESEN, getrennt vom Login des Chefs.
 // Der Schlüssel sieht nur, was der Chef als abgegebenen Zettel bekommt: Zeiten, Pausen, Kilometer, Beschreibungen,
@@ -25,12 +26,13 @@ export function registerAgentRoutes(app, { db, requireAdmin }) {
     const label = typeof req.body?.label === 'string' ? req.body.label.trim().slice(0, 60) : '';
     if (!label) return reply.code(400).send({ error: 'Name für den Schlüssel fehlt' });
     const key = `spur_ag_${randomBytes(32).toString('hex')}`;
-    const info = db.prepare('INSERT INTO agent_keys (label, key_hash, created_at) VALUES (?, ?, ?)').run(label, hashToken(key), Date.now());
-    return { id: Number(info.lastInsertRowid), label, key }; // der Schlüssel wird nur dieses eine Mal gezeigt
+    const canMark = req.body?.can_mark === true ? 1 : 0; // darf nur „Entwurf angelegt“ melden, sonst nichts schreiben
+    const info = db.prepare('INSERT INTO agent_keys (label, key_hash, created_at, can_mark) VALUES (?, ?, ?, ?)').run(label, hashToken(key), Date.now(), canMark);
+    return { id: Number(info.lastInsertRowid), label, can_mark: !!canMark, key }; // der Schlüssel wird nur dieses eine Mal gezeigt
   });
 
   app.get('/api/agent-keys', { preHandler: requireAdmin }, async () =>
-    db.prepare('SELECT id, label, created_at, last_used_at, revoked_at FROM agent_keys ORDER BY id DESC').all(),
+    db.prepare('SELECT id, label, created_at, last_used_at, revoked_at, can_mark FROM agent_keys ORDER BY id DESC').all(),
   );
 
   app.delete('/api/agent-keys/:id', { preHandler: requireAdmin }, async (req, reply) => {
@@ -43,10 +45,40 @@ export function registerAgentRoutes(app, { db, requireAdmin }) {
   async function requireAgent(req, reply) {
     const header = req.headers.authorization ?? '';
     const key = header.startsWith('Bearer spur_ag_') ? header.slice(7) : '';
-    const row = key ? db.prepare('SELECT id FROM agent_keys WHERE key_hash = ? AND revoked_at IS NULL').get(hashToken(key)) : undefined;
+    const row = key ? db.prepare('SELECT id, can_mark FROM agent_keys WHERE key_hash = ? AND revoked_at IS NULL').get(hashToken(key)) : undefined;
     if (!row) return reply.code(401).send({ error: 'Schlüssel ungültig oder gesperrt' });
     db.prepare('UPDATE agent_keys SET last_used_at = ? WHERE id = ?').run(Date.now(), row.id);
+    req.agentCanMark = !!row.can_mark;
   }
+
+  // Freigegebene Kundenzettel. status: freigegeben (Standard), entwurf, abgerechnet, all. Mit Positionen für die Rechnung.
+  app.get('/api/agent/releases', { preHandler: requireAgent }, async (req, reply) => {
+    const status = req.query?.status ?? 'freigegeben';
+    if (!['freigegeben', 'entwurf', 'abgerechnet', 'all'].includes(status)) return reply.code(400).send({ error: 'status: freigegeben, entwurf, abgerechnet oder all' });
+    const rows = status === 'all' ? listReleases(db) : listReleases(db, 'WHERE r.status = ?', [status]);
+    return rows.map((r) => releaseDetail(db, r.id));
+  });
+
+  // Das fertige PDF eines Zettels (zum Anhängen oder Ablegen).
+  app.get('/api/agent/releases/:id/pdf', { preHandler: requireAgent }, async (req, reply) => {
+    const r = db.prepare('SELECT pdf, sn, invoice_no FROM report_releases WHERE id = ?').get(Number(req.params.id));
+    if (!r) return reply.code(404).send({ error: 'Zettel nicht gefunden' });
+    reply.header('Content-Type', 'application/pdf');
+    reply.header('Content-Disposition', `inline; filename="${r.sn}.pdf"`);
+    return reply.send(r.pdf);
+  });
+
+  // Einzige Schreibaktion, nur mit einem Schlüssel „darf Entwurf melden“: der Agent meldet, dass er einen Entwurf angelegt hat.
+  app.post('/api/agent/releases/:id/draft', { preHandler: requireAgent }, async (req, reply) => {
+    if (!req.agentCanMark) return reply.code(403).send({ error: 'Dieser Schlüssel darf nur lesen.' });
+    const id = Number(req.params.id);
+    const r = db.prepare('SELECT status FROM report_releases WHERE id = ?').get(id);
+    if (!r) return reply.code(404).send({ error: 'Zettel nicht gefunden' });
+    if (r.status !== 'freigegeben') return reply.code(409).send({ error: `Der Zettel hat schon den Status „${r.status}“.` });
+    const lex = typeof req.body?.lexoffice_id === 'string' ? req.body.lexoffice_id.trim().slice(0, 80) : null;
+    db.prepare("UPDATE report_releases SET status = 'entwurf', lexoffice_id = ?, draft_at = ? WHERE id = ?").run(lex || null, Date.now(), id);
+    return { ok: true };
+  });
 
   app.get('/api/agent/customers', { preHandler: requireAgent }, async () =>
     db.prepare(`SELECT id, lexware_id, customer_no, kind, salutation, first_name, last_name, company, contact_person, name, street, zip, city, country, phone, email, hourly_rate, archived,

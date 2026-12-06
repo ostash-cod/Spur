@@ -1,0 +1,101 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { openDb } from '../src/db.js';
+import { createUser } from '../src/auth.js';
+import { buildApp } from '../src/app.js';
+
+const T = (d, hm) => {
+  const [h, m] = hm.split(':').map(Number);
+  const [y, mo, da] = d.split('-').map(Number);
+  return Date.UTC(y, mo - 1, da, h - 1, m); // Winterzeit (UTC+1)
+};
+
+async function setup() {
+  const db = openDb(':memory:');
+  const boss = createUser(db, { name: 'Wladi', language: 'de', role: 'admin' });
+  const worker = createUser(db, { name: 'Mykhaylo', language: 'de' });
+  const app = await buildApp({ db });
+  const login = async (code) => (await app.inject({ method: 'POST', url: '/api/login', payload: { code } })).json().token;
+  const bossToken = await login(boss.code);
+  const call = (method, url, payload, token = bossToken) => app.inject({ method, url, payload, headers: { authorization: `Bearer ${token}` } });
+  const cust = Number(db.prepare("INSERT INTO customers (name, address, hourly_rate) VALUES ('Stefan Schmortte', 'Rauhenbergweg 8, 82340 Feldafing', 55)").run().lastInsertRowid);
+  const site = Number(db.prepare("INSERT INTO sites (customer_id, name, color) VALUES (?, 'Rauhenbergweg 8', '#ff0000')").run(cust).lastInsertRowid);
+  const work = (date, n) => {
+    const day = db.prepare('INSERT INTO days (user_id, client_id, started_at, ended_at) VALUES (?, ?, ?, ?)').run(worker.id, `d-${n}`, T(date, '07:00'), T(date, '16:00'));
+    db.prepare("INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at) VALUES (?, ?, ?, 'work', ?, ?)").run(Number(day.lastInsertRowid), `s-${n}`, site, T(date, '07:00'), T(date, '12:00'));
+  };
+  work('2026-11-20', 1);
+  work('2026-11-23', 2);
+  return { db, app, call, cust, work };
+}
+
+test('Freigeben: Zettel wird fest gespeichert, Zeitraum gilt als abgerechnet, Doppelfreigabe verboten', async () => {
+  const { db, call, cust } = await setup();
+  const payload = { customer_id: cust, type: 'range', from: '2026-11-20', to: '2026-11-23', options: {} };
+  const r = await call('POST', '/api/reports/release', payload);
+  assert.equal(r.statusCode, 201);
+  assert.match(r.json().sn, /^SN-\d{4}-0001$/);
+  assert.equal(db.prepare('SELECT upto FROM billing_marks WHERE customer_id = ?').get(cust).upto, '2026-11-23');
+  // gleicher Zeitraum nochmal: Fehler, nichts doppelt
+  assert.equal((await call('POST', '/api/reports/release', payload)).statusCode, 409);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM report_releases').get().n, 1);
+  // Liste und PDF
+  const list = (await call('GET', '/api/releases')).json();
+  assert.equal(list.length, 1); assert.equal(list[0].status, 'freigegeben'); assert.equal(list[0].customer_name, 'Stefan Schmortte');
+  const pdf = await call('GET', `/api/releases/${r.json().id}/pdf`);
+  assert.equal(pdf.rawPayload.subarray(0, 5).toString(), '%PDF-');
+});
+
+test('Zurückziehen nimmt auch die Abrechnungs-Markierung weg; nach Entwurf nicht mehr möglich', async () => {
+  const { db, call, cust } = await setup();
+  const a = (await call('POST', '/api/reports/release', { customer_id: cust, type: 'range', from: '2026-11-20', to: '2026-11-23', options: {} })).json();
+  assert.equal((await call('DELETE', `/api/releases/${a.id}`)).statusCode, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM billing_marks').get().n, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM report_releases').get().n, 0);
+  const b = (await call('POST', '/api/reports/release', { customer_id: cust, type: 'range', from: '2026-11-20', to: '2026-11-23', options: {} })).json();
+  assert.equal(b.sn.endsWith('0001'), true); // Nummer wird wieder frei
+  await call('PATCH', `/api/releases/${b.id}`, { status: 'entwurf' });
+  assert.equal((await call('DELETE', `/api/releases/${b.id}`)).statusCode, 409);
+});
+
+test('Rechnungsnummer eintragen: Status abgerechnet, PDF neu, Markierung bekommt die Nummer', async () => {
+  const { db, call, cust } = await setup();
+  const a = (await call('POST', '/api/reports/release', { customer_id: cust, type: 'range', from: '2026-11-20', to: '2026-11-23', options: {} })).json();
+  assert.equal((await call('PATCH', `/api/releases/${a.id}`, { invoice_no: '  ' })).statusCode, 400);
+  const before = db.prepare('SELECT length(pdf) AS n FROM report_releases WHERE id = ?').get(a.id).n;
+  assert.equal((await call('PATCH', `/api/releases/${a.id}`, { invoice_no: 'RE-2026-101' })).statusCode, 200);
+  const row = db.prepare('SELECT status, invoice_no, length(pdf) AS n FROM report_releases WHERE id = ?').get(a.id);
+  assert.equal(row.status, 'abgerechnet'); assert.equal(row.invoice_no, 'RE-2026-101'); assert.notEqual(row.n, before);
+  assert.equal(db.prepare('SELECT invoice_no FROM billing_marks WHERE customer_id = ?').get(cust).invoice_no, 'RE-2026-101');
+  const pdf = await call('GET', `/api/releases/${a.id}/pdf`);
+  assert.match(decodeURIComponent(pdf.headers['content-disposition']), /Stundennachweis zu Rechnung RE-2026-101/);
+});
+
+test('Agent: sieht nur freigegebene Zettel mit Positionen; melden nur mit dem Recht „Entwurf“', async () => {
+  const { app, call, cust } = await setup();
+  const readKey = (await call('POST', '/api/agent-keys', { label: 'lesen' })).json();
+  const markKey = (await call('POST', '/api/agent-keys', { label: 'melden', can_mark: true })).json();
+  assert.equal(readKey.can_mark, false); assert.equal(markKey.can_mark, true);
+  const a = (await call('POST', '/api/reports/release', { customer_id: cust, type: 'range', from: '2026-11-20', to: '2026-11-23', options: {} })).json();
+  const ag = (key, method, url, payload) => app.inject({ method, url, payload, headers: { authorization: `Bearer ${key}` } });
+
+  assert.equal((await app.inject({ method: 'GET', url: '/api/agent/releases' })).statusCode, 401);
+  const list = (await ag(readKey.key, 'GET', '/api/agent/releases')).json();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].sn, a.sn);
+  assert.equal(list[0].customer.name, 'Stefan Schmortte');
+  assert.equal(list[0].positions[0].art, 'Arbeitszeit');
+  assert.equal(list[0].positions[0].menge, 10); // 2 Tage à 5 Stunden
+  assert.equal(list[0].positions[0].summe, 550);
+  assert.equal(list[0].total_net_amount, 550);
+  assert.equal((await ag(readKey.key, 'GET', `/api/agent/releases/${a.id}/pdf`)).rawPayload.subarray(0, 5).toString(), '%PDF-');
+
+  // Nur lesen: Melden verboten
+  assert.equal((await ag(readKey.key, 'POST', `/api/agent/releases/${a.id}/draft`, { lexoffice_id: 'x' })).statusCode, 403);
+  assert.equal((await ag(markKey.key, 'POST', `/api/agent/releases/${a.id}/draft`, { lexoffice_id: 'abc-123' })).statusCode, 200);
+  // danach taucht er in der Standardliste nicht mehr auf (Doppelte Rechnung ausgeschlossen)
+  assert.equal((await ag(readKey.key, 'GET', '/api/agent/releases')).json().length, 0);
+  assert.equal((await ag(readKey.key, 'GET', '/api/agent/releases?status=entwurf')).json()[0].lexoffice_id, 'abc-123');
+  // zweites Melden: Fehler
+  assert.equal((await ag(markKey.key, 'POST', `/api/agent/releases/${a.id}/draft`, {})).statusCode, 409);
+});

@@ -269,7 +269,7 @@ export function renderReportPdf(model) {
     leftH = doc.y - headTop;
   }
   setFont(false, F_TEXT);
-  const issuerText = [model.issuer.name, model.issuer.email].filter(Boolean).join('\n');
+  const issuerText = [model.issuer.name, model.issuer.email, model.sn ? `Zettel ${model.sn}` : null, model.invoiceNo ? `Anlage zu Rechnung ${model.invoiceNo}` : null].filter(Boolean).join('\n');
   if (issuerText) {
     doc.text(issuerText, left + contentW - third * 1.05, headTop, { width: third * 1.05, align: 'right' });
     rightH = doc.y - headTop;

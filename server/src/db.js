@@ -246,6 +246,26 @@ export function openDb(path = ':memory:') {
     created_at INTEGER NOT NULL
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS billing_marks_customer ON billing_marks (customer_id, upto)');
+  // Freigegebene Kundenzettel (Archiv): fest gespeichert, damit der Agent sie später abholen kann.
+  // status: freigegeben → entwurf (Agent hat Entwurf in LexOffice angelegt) → abgerechnet (Rechnungsnummer eingetragen)
+  db.exec(`CREATE TABLE IF NOT EXISTS report_releases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sn TEXT NOT NULL UNIQUE,
+    customer_id INTEGER NOT NULL REFERENCES customers(id),
+    from_date TEXT NOT NULL,
+    to_date TEXT NOT NULL,
+    options TEXT NOT NULL,
+    model TEXT NOT NULL,
+    pdf BLOB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'freigegeben',
+    invoice_no TEXT,
+    lexoffice_id TEXT,
+    mark_id INTEGER,
+    created_at INTEGER NOT NULL,
+    draft_at INTEGER,
+    invoiced_at INTEGER
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS report_releases_customer ON report_releases (customer_id, from_date)');
   if (!hasColumn('sheets', 'updated_at')) db.exec('ALTER TABLE sheets ADD COLUMN updated_at INTEGER');
   // Schritt 3: Chef ändert, teilt und löscht Abschnitte. Gelöscht wird nur ausgeblendet (deleted_at).
   // chef_edited = 1: Das Handy darf den Abschnitt (oder Tag) nicht mehr überschreiben – die Änderung des Chefs gewinnt.
@@ -270,6 +290,7 @@ export function openDb(path = ':memory:') {
     last_used_at INTEGER,
     revoked_at INTEGER
   )`);
+  if (!hasColumn('agent_keys', 'can_mark')) db.exec('ALTER TABLE agent_keys ADD COLUMN can_mark INTEGER NOT NULL DEFAULT 0');
   db.exec(`CREATE TABLE IF NOT EXISTS gps_consents (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
