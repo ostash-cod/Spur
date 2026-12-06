@@ -19,7 +19,7 @@ export async function routeBetween(db, from, to, fetchFn = fetch) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = data?.error?.message ?? `Google antwortet mit Fehler ${res.status}`;
-    throw new Error(/API key|API_KEY|not valid/i.test(msg) ? 'Google lehnt den Schlüssel ab. Bitte prüfen, ob er richtig kopiert ist.' : /not enabled|has not been used|disabled/i.test(msg) ? 'Die Routes API ist in deinem Google-Projekt noch nicht eingeschaltet.' : /referer|IP address|restriction/i.test(msg) ? 'Der Schlüssel erlaubt diesen Server nicht (Einschränkung nach IP-Adresse prüfen).' : msg);
+    throw new Error(/API key|API_KEY|not valid/i.test(msg) ? 'Google lehnt den Schlüssel ab. Bitte prüfen, ob er richtig kopiert ist.' : /not enabled|has not been used|disabled/i.test(msg) ? 'Die Routes API ist in deinem Google-Projekt noch nicht eingeschaltet.' : /referer|IP address|restriction/i.test(msg) || res.status === 403 || /permission denied/i.test(msg) ? 'Google verweigert den Zugriff. Wahrscheinlich passt die Einschränkung des Schlüssels nicht zu diesem Server (IP-Adresse oder erlaubte API).' : msg);
   }
   const r = data.routes?.[0];
   if (!r) throw new Error('Google findet keine Strecke zwischen diesen Adressen.');
@@ -47,6 +47,12 @@ export function registerMapsRoutes(app, { db, requireAdmin }) {
     const from = String(req.body?.from ?? 'Keltenstraße 31, 82343 Pöcking').slice(0, 200);
     const to = String(req.body?.to ?? 'Schafflergraben 3, 82343 Pöcking').slice(0, 200);
     try { return { ok: true, from, to, ...(await routeBetween(db, from, to)) }; }
-    catch (e) { return reply.code(400).send({ error: e.message }); }
+    catch (e) {
+      let extra = '';
+      if (/verweigert/.test(e.message)) {
+        try { const ip = await (await fetch('https://api64.ipify.org', { signal: AbortSignal.timeout(4000) })).text(); if (/^[0-9a-fA-F:.]{3,45}$/.test(ip.trim())) extra = ` Der Server meldet sich bei Google mit der Adresse ${ip.trim()}.`; } catch { /* egal */ }
+      }
+      return reply.code(400).send({ error: e.message + extra });
+    }
   });
 }
