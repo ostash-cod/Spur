@@ -204,6 +204,8 @@ export function openDb(path = ':memory:') {
   if (!hasColumn('customers', 'address')) db.exec('ALTER TABLE customers ADD COLUMN address TEXT');
   if (!hasColumn('sites', 'system')) db.exec('ALTER TABLE sites ADD COLUMN system TEXT');
   if (!hasColumn('users', 'can_receipts')) db.exec('ALTER TABLE users ADD COLUMN can_receipts INTEGER NOT NULL DEFAULT 0');
+  if (!hasColumn('users', 'start_address')) db.exec('ALTER TABLE users ADD COLUMN start_address TEXT');
+  db.exec('CREATE TABLE IF NOT EXISTS route_cache (origin TEXT NOT NULL, dest TEXT NOT NULL, km REAL NOT NULL, minutes INTEGER NOT NULL, PRIMARY KEY (origin, dest))');
   if (!hasColumn('users', 'home_km')) db.exec('ALTER TABLE users ADD COLUMN home_km REAL');
   if (!hasColumn('notes', 'kind')) db.exec("ALTER TABLE notes ADD COLUMN kind TEXT NOT NULL DEFAULT 'arbeit'");
   const tm = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'trip_marks'").get();

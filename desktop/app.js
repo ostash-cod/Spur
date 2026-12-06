@@ -583,6 +583,10 @@ async function mitarbeiter(main, userId, dateStr) {
           },
         }),
       ),
+      h('td', {}, u.uses_private_car ? h('input', {
+        type: 'text', style: 'width:230px', placeholder: 'Straße Nr, PLZ Ort', 'aria-label': `Startadresse für ${u.name}`, value: u.start_address ?? '',
+        onchange: async (e) => { try { await api(`/users/${u.id}`, { method: 'PATCH', body: { start_address: e.target.value } }); } catch (err) { alert(err.message); } },
+      }) : h('span', { class: 'hint' }, '–')),
       h(
         'td',
         {},
@@ -661,7 +665,7 @@ async function mitarbeiter(main, userId, dateStr) {
       h(
         'table',
         {},
-        h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Privatauto'), h('th', {}, 'Weg Zuhause–Firma (km)'), h('th', {}, 'Belege'), h('th', {}, 'Status'), h('th', {}, ''))),
+        h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Privatauto'), h('th', {}, 'Weg Zuhause–Firma (km)'), h('th', {}, 'Startadresse (für Kilometerzettel)'), h('th', {}, 'Belege'), h('th', {}, 'Status'), h('th', {}, ''))),
         h('tbody', {}, rows),
       ),
       h('p', { class: 'hint' }, 'Privatauto: Nur dann erscheinen in der App die Knöpfe für Privatauto und Transporter. Serhii hat zum Beispiel kein Auto.'),
@@ -2070,7 +2074,7 @@ function fileViewer(blob, title) {
 
 async function openPdf(path) {
   const res = await fetch(`/api${path}`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!res.ok) throw new Error('PDF nicht ladbar');
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'PDF nicht ladbar');
   fileViewer(await res.blob(), 'Wochenzettel');
 }
 
@@ -3161,6 +3165,24 @@ async function lohn(main) {
           if (!confirm(`Monatszettel ${String(m).padStart(2, '0')}/${y} für ${user.name} mit OK freigeben?\n\n${hours(total)} Std${km ? `, ${num(km)} km` : ''}. Das ist dann die Grundlage für die Lohnabrechnung.${open.length ? '\n\nAchtung: Es gibt noch Wochen ohne Bestätigung.' : ''}`)) return;
           try { await api('/month-sheets', { method: 'POST', body: { user_id: uid, month: monthIn.value } }); await showMonth(); } catch (ex) { err.textContent = ex.message; }
         } }, okRow ? 'Monatszettel neu mit OK freigeben' : 'Monatszettel OK')) : null));
+      if (user.uses_private_car) {
+        const park = h('textarea', { rows: '3', style: 'width:100%', placeholder: 'Eine Zeile pro Parkgebühr, zum Beispiel:\n12.11. 3,50 Parkhaus Starnberg' });
+        const kmErr = h('p', { class: 'error' });
+        const parkList = () => park.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+          const mm = l.match(/^(\d{1,2})\.(\d{1,2})\.?\s+(\d+(?:[.,]\d{1,2})?)\s*€?\s*(.*)$/);
+          if (!mm) throw new Error(`Diese Zeile verstehe ich nicht: „${l}“. Schreibe: Datum, Betrag, Text. Zum Beispiel: 12.11. 3,50 Parkhaus`);
+          return { date: `${y}-${mm[2].padStart(2, '0')}-${mm[1].padStart(2, '0')}`, amount: Number(mm[3].replace(',', '.')), text: mm[4] || 'Parkgebühr' };
+        });
+        monthBox.append(h('div', { class: 'card' },
+          h('h2', {}, `Kilometerzettel · ${user.name} · ${String(m).padStart(2, '0')}/${y}`),
+          h('p', { class: 'hint' }, `Start und Ziel ist die Startadresse${user.start_address ? ` (${user.start_address})` : ' (fehlt noch: bei Mitarbeiter eintragen)'}. Pro Tag eine Rundfahrt zu den Baustellen. Die Strecken kommen von Google. 0,30 € pro Kilometer.`),
+          h('label', {}, 'Parkgebühren (von Hand)'), park, kmErr,
+          h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => {
+            kmErr.textContent = '';
+            let list; try { list = parkList(); } catch (ex) { kmErr.textContent = ex.message; return; }
+            openPdf(`/km-sheets/preview?user_id=${uid}&month=${monthIn.value}&park=${encodeURIComponent(JSON.stringify(list))}`).catch((ex) => { kmErr.textContent = ex.message; });
+          } }, 'Kilometerzettel ansehen (PDF)'))));
+      }
     } catch (e) { err.textContent = e.message; monthBox.replaceChildren(); }
   };
 

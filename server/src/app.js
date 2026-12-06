@@ -9,6 +9,7 @@ import { registerNoteRoutes } from './notes.js';
 import { registerSheetRoutes } from './sheets.js';
 import { registerWeekSheetRoutes } from './weeksheets.js';
 import { registerMapsRoutes } from './maps.js';
+import { registerKmSheetRoutes } from './kmsheets.js';
 import { registerAgentRoutes } from './agent.js';
 import { registerBillingRoutes } from './billing.js';
 import { registerReceiptRoutes } from './receipts.js';
@@ -220,6 +221,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
       can_receipts: b.can_receipts === undefined ? row.can_receipts : b.can_receipts ? 1 : 0,
       home_km: b.home_km === undefined ? row.home_km : b.home_km === null || b.home_km === '' ? null : Number(b.home_km),
       gps_test: b.gps_test === undefined ? row.gps_test : b.gps_test ? 1 : 0,
+      start_address: b.start_address === undefined ? row.start_address : String(b.start_address ?? '').trim().slice(0, 200) || null,
     };
     if (next.gps_test && row.role !== 'admin') {
       return reply.code(400).send({ error: 'Der Testmodus mit Karte ist nur für den Chef' });
@@ -233,7 +235,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
     if (id === req.user.id && !next.active) {
       return reply.code(400).send({ error: 'Du kannst dich nicht selbst deaktivieren' });
     }
-    db.prepare('UPDATE users SET name = ?, language = ?, uses_private_car = ?, active = ?, can_receipts = ?, home_km = ?, gps_test = ? WHERE id = ?').run(
+    db.prepare('UPDATE users SET name = ?, language = ?, uses_private_car = ?, active = ?, can_receipts = ?, home_km = ?, gps_test = ?, start_address = ? WHERE id = ?').run(
       next.name,
       next.language,
       next.uses_private_car,
@@ -241,6 +243,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
       next.can_receipts,
       next.home_km ?? null,
       next.gps_test,
+      next.start_address ?? null,
       id,
     );
     if (!next.active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
@@ -667,6 +670,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
   registerSheetRoutes(app, { db, requireUser, requireAdmin });
   registerWeekSheetRoutes(app, { db, requireUser, requireAdmin });
   registerMapsRoutes(app, { db, requireAdmin });
+  registerKmSheetRoutes(app, { db, requireAdmin });
   registerAgentRoutes(app, { db, requireAdmin });
   registerBillingRoutes(app, { db, requireAdmin });
   registerPayrollRoutes(app, { db, requireAdmin });

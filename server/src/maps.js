@@ -5,6 +5,8 @@ export function getMapsKey(db) {
   return db.prepare("SELECT value FROM secrets WHERE name = 'google_maps_key'").get()?.value ?? null;
 }
 
+const place = (t) => { const m = String(t).match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/); return m ? { location: { latLng: { latitude: Number(m[1]), longitude: Number(m[2]) } } } : { address: t }; };
+
 /** Strecke zwischen zwei Adressen: { km, minutes } oder wirft einen Fehler mit deutschem Text. */
 export async function routeBetween(db, from, to, fetchFn = fetch) {
   const key = getMapsKey(db);
@@ -12,7 +14,7 @@ export async function routeBetween(db, from, to, fetchFn = fetch) {
   const res = await fetchFn('https://routes.googleapis.com/directions/v2:computeRoutes', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration' },
-    body: JSON.stringify({ origin: { address: from }, destination: { address: to }, travelMode: 'DRIVE', languageCode: 'de-DE', units: 'METRIC' }),
+    body: JSON.stringify({ origin: place(from), destination: place(to), travelMode: 'DRIVE', languageCode: 'de-DE', units: 'METRIC' }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

@@ -86,6 +86,7 @@ export function publicUser(row) {
     uses_private_car: !!row.uses_private_car,
     can_receipts: row.role === 'admin' || !!row.can_receipts,
     home_km: row.home_km > 0 ? row.home_km : null,
+    start_address: row.start_address || null,
     active: !!row.active,
     gps_test: row.role === 'admin' && !!row.gps_test,
     notice_version: row.notice_version ?? null,
