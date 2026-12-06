@@ -36,7 +36,8 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   ok((await page.textContent('#lk-kw')).includes('diese Woche'), 'aktuelle Kalenderwoche steht in der Auswahl');
   ok(await page.isVisible('button:has-text("Zettel ansehen / ändern")'), 'Zettel kann geändert werden');
   await page.click('button:has-text("Zettel ansehen / ändern")'); await page.waitForSelector('dialog[open]');
-  ok(true, 'Zettel-Fenster geht auf'); await page.keyboard.press('Escape');
+  ok(true, 'Zettel-Fenster geht auf'); await page.mouse.click(5, 5); await page.waitForTimeout(200);
+  ok(!(await page.isVisible('dialog[open]')), 'Klick neben das Fenster schließt es');
   ok(await page.isVisible('text=In diesem Monat gibt es noch keine bestätigten Wochen'), 'Monatszettel ohne bestätigte Woche');
   page.on('dialog', (dlg) => dlg.accept());
   await page.click('button:has-text("An den Mitarbeiter schicken")'); await page.waitForSelector('text=Wartet auf die Bestätigung');

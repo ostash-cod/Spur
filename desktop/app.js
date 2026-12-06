@@ -155,6 +155,14 @@ function openDialog(...content) {
   d.showModal();
   return d;
 }
+// Klick auf die graue Fläche neben dem Fenster schließt es (nur wenn Maustaste und Loslassen beide außerhalb sind).
+{
+  const d = document.querySelector('dialog');
+  const outside = (e) => { const r = d.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
+  let downOutside = false;
+  d.addEventListener('mousedown', (e) => { downOutside = e.target === d && outside(e); });
+  d.addEventListener('click', (e) => { if (downOutside && e.target === d && outside(e)) d.close(); downOutside = false; });
+}
 
 // --- Anmeldung -------------------------------------------------------------
 function signOutLocally() {
