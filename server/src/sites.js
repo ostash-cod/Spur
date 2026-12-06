@@ -287,6 +287,66 @@ export function registerSiteRoutes(app, { db, requireUser, requireAdmin, fetchIm
     return res;
   });
 
+  // Kontakte aus dem Lexware-Export (CSV, dazu optional vCard mit der Lexware-ID) übernehmen.
+  // Nur Kontakte mit Kundennummer (Lieferanten bleiben draußen). Vorhandene Kunden werden nur verknüpft und in leeren Feldern ergänzt, nichts wird überschrieben.
+  // Neue Kunden kommen ruhend dazu, oder gleich aktiv (activate: true).
+  app.post('/api/customers/import-contacts', { preHandler: requireAdmin }, async (req, reply) => {
+    const list = req.body?.contacts;
+    if (!Array.isArray(list) || !list.length || list.length > 500) return reply.code(400).send({ error: 'Liste fehlt oder ist zu groß (höchstens 500 Kontakte)' });
+    const activate = req.body?.activate === true;
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const all = db.prepare('SELECT * FROM customers').all();
+    const res = { total: list.length, created: [], linked: [], known: 0, skipped: [] };
+    const now = new Date().toISOString();
+    db.exec('BEGIN');
+    try {
+      for (const it of list) {
+        const label = [it?.first_name, it?.last_name].filter(Boolean).join(' ') || it?.company || '?';
+        const no = text(it?.customer_no, 20);
+        const lidRaw = String(it?.lexware_id ?? '').toLowerCase();
+        const lid = uuid.test(lidRaw) ? lidRaw : null;
+        if (!no && !lid) { res.skipped.push({ name: label, reason: 'keine Kundennummer (Lieferant?)' }); continue; }
+        const country = text(it.country, 60);
+        const fields = {
+          kind: text(it.company, 120) ? 'firma' : 'privat',
+          company: text(it.company, 120), salutation: text(it.salutation, 40), first_name: text(it.first_name, 120), last_name: text(it.last_name, 120),
+          contact_person: text(it.contact_person, 120), street: text(it.street, 120), zip: text(it.zip, 10), city: text(it.city, 120),
+          country: country === 'DE' || country === 'DEU' ? 'Deutschland' : country, phone: text(it.phone, 60), customer_no: no, email: text(it.email, 120),
+        };
+        let row = (lid && all.find((c) => c.lexware_id === lid)) || (no && all.find((c) => c.customer_no === no));
+        if (!row) {
+          const n = normName(label);
+          const same = all.filter((c) => !c.lexware_id && !c.customer_no && normName(c.name) === n);
+          row = same.find((c) => !c.archived) ?? same[0];
+        }
+        if (row) {
+          const upd = { lexware_id: row.lexware_id || lid || null, customer_no: row.customer_no || no || null };
+          for (const f of ['street', 'zip', 'city', 'country', 'phone', 'email', 'salutation', 'first_name', 'last_name', 'company', 'contact_person']) upd[f] = row[f] || fields[f] || null;
+          const place = [upd.zip, upd.city].filter(Boolean).join(' ');
+          upd.address = row.address || [upd.street, place].filter(Boolean).join(', ') || null;
+          const cols = Object.keys(upd);
+          db.prepare(`UPDATE customers SET ${cols.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...cols.map((k) => upd[k]), now, row.id);
+          const fresh = !row.lexware_id && !row.customer_no;
+          Object.assign(row, upd);
+          if (fresh) res.linked.push(row.name); else res.known++;
+          continue;
+        }
+        let c;
+        try { c = cleanCustomer({ ...fields }); } catch (err) { res.skipped.push({ name: label, reason: err.message }); continue; }
+        const cols = [...saveCols];
+        const info = db.prepare(`INSERT INTO customers (${cols.join(', ')}, lexware_id, archived, updated_at) VALUES (${cols.map(() => '?').join(', ')}, ?, ?, ?)`)
+          .run(...cols.map((k) => c[k] ?? null), lid, activate ? 0 : 1, now);
+        all.push({ id: Number(info.lastInsertRowid), name: c.name, lexware_id: lid, customer_no: c.customer_no, archived: activate ? 0 : 1 });
+        res.created.push(c.name);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return res;
+  });
+
   // Löschen nur, wenn nichts mehr daran hängt. Sonst archivieren.
   app.delete('/api/customers/:id', { preHandler: requireAdmin }, async (req, reply) => {
     const id = Number(req.params.id);

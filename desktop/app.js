@@ -844,6 +844,69 @@ function parseLexwareList(md) {
   return out;
 }
 
+// Lexware-Export „Kontakte exportieren (CSV)“: Semikolon, Kopfzeile, Anführungszeichen möglich.
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [], cur = '', q = false;
+  const t = text.replace(/^﻿/, '');
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (q) {
+      if (ch === '"' && t[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') q = false;
+      else cur += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ';') { row.push(cur); cur = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && t[i + 1] === '\n') i++;
+      row.push(cur); cur = '';
+      if (row.some((x) => x !== '')) rows.push(row);
+      row = [];
+    } else cur += ch;
+  }
+  row.push(cur);
+  if (row.some((x) => x !== '')) rows.push(row);
+  return rows;
+}
+function parseLexwareCsv(text) {
+  const rows = parseCsvRows(text);
+  if (rows.length < 2) return [];
+  const head = rows[0].map((x) => x.trim());
+  const col = (name) => head.indexOf(name);
+  if (col('Kundennummer') < 0) return [];
+  return rows.slice(1).map((r) => {
+    const g = (name) => (r[col(name)] ?? '').trim();
+    return {
+      customer_no: g('Kundennummer'), company: g('Firmenname'), salutation: g('Anrede'), first_name: g('Vorname'), last_name: g('Nachname'),
+      contact_person: g('Kontakt') && (g('Vorname') || g('Nachname')) ? '' : g('Kontakt'),
+      street: g('Straße (Rechnungsadresse 1)'), zip: g('PLZ (Rechnungsadresse 1)'), city: g('Ort (Rechnungsadresse 1)'), country: g('Land (Rechnungsadresse 1)'),
+      phone: g('Rufnummer (Geschäftlich 1)') || g('Rufnummer (Mobil 1)'), email: g('E-Mail (Geschäftlich 1)'),
+    };
+  });
+}
+// vCard-Export: enthält die Lexware-ID (UID). Wird über Nachname und Vorname der CSV-Zeile zugeordnet.
+function parseVcards(text) {
+  const out = [];
+  for (const block of text.split(/BEGIN:VCARD/i).slice(1)) {
+    const line = (key) => new RegExp(`^${key}[^:\\r\\n]*:(.*)$`, 'im').exec(block)?.[1]?.trim() ?? '';
+    const n = line('N').split(';');
+    const uid = line('UID').replace(/^urn:uuid:/i, '');
+    if (uid) out.push({ last_name: (n[0] ?? '').trim(), first_name: (n[1] ?? '').trim(), org: line('ORG').split(';')[0].trim(), lexware_id: uid });
+  }
+  return out;
+}
+const normKey = (s) => String(s ?? '').toLowerCase().replace(/[\s,.;]+/g, ' ').trim();
+function contactsFromFiles(csvTexts, vcfTexts) {
+  const contacts = csvTexts.flatMap(parseLexwareCsv);
+  const cards = vcfTexts.flatMap(parseVcards);
+  for (const c of contacts) {
+    const key = normKey(c.company || `${c.first_name} ${c.last_name}`);
+    const hit = cards.find((v) => normKey(v.org || `${v.first_name} ${v.last_name}`) === key);
+    if (hit) c.lexware_id = hit.lexware_id;
+  }
+  return contacts;
+}
+
 async function kunden(main) {
   const [sites, customers] = await Promise.all([api('/sites?all=1'), api('/customers')]);
   const showArchived = sessionStorageGet('show-archived') === '1';
@@ -953,11 +1016,44 @@ async function kunden(main) {
     if (q && hits) sleepingBox.open = true;
   };
   // Kundenliste aus Lexware übernehmen: Datei daten/lexware-kunden.md wählen. Neue Kunden kommen als ruhend (archiviert) dazu.
-  const importInput = h('input', { type: 'file', accept: '.md,.txt,text/markdown,text/plain', style: 'display:none' });
+  // Lexware-Export (CSV, optional vCard dazu) per Klick oder per Ablegen auf die Kunden-Maske übernehmen.
+  async function importContacts(files) {
+    const csvTexts = [], vcfTexts = [];
+    for (const f of files) (/\.vcf$/i.test(f.name) ? vcfTexts : csvTexts).push(await f.text());
+    const contacts = contactsFromFiles(csvTexts, vcfTexts);
+    if (!contacts.length) throw new Error('In der Datei stehen keine Kontakte mit Kundennummer. Bitte in Lexware bei „Kontakte“ die Kunden auswählen und „Kontakte exportieren (CSV)“ nehmen. Die vCard dazu ist freiwillig.');
+    const names = contacts.map((c) => [c.salutation, c.first_name, c.last_name].filter(Boolean).join(' ') || c.company).slice(0, 8);
+    const activeBox = h('input', { type: 'checkbox', checked: true });
+    await new Promise((resolve) => {
+      const d = openDialog(
+        h('h2', {}, `${contacts.length} Kontakt${contacts.length === 1 ? '' : 'e'} aus Lexware`),
+        h('p', {}, names.join(', ') + (contacts.length > names.length ? ' …' : '')),
+        h('p', { class: 'hint' }, 'Kunden, die es in Spur schon gibt, werden nur verknüpft und in leeren Feldern ergänzt. Nichts wird überschrieben. Kontakte ohne Kundennummer (Lieferanten) werden übersprungen.'),
+        h('label', { class: 'check' }, activeBox, 'Neue Kunden gleich aktiv schalten (sonst kommen sie „ruhend“ dazu)'),
+        h('div', { class: 'actions', style: 'margin-top:14px' },
+          h('button', { class: 'primary', onclick: async (e) => {
+            e.target.disabled = true;
+            try {
+              const r = await api('/customers/import-contacts', { method: 'POST', body: { contacts, activate: activeBox.checked } });
+              d.close();
+              const lines = [`Fertig.`, `Neu${activeBox.checked ? '' : ' (ruhend)'}: ${r.created.length}${r.created.length ? ` (${r.created.join(', ')})` : ''}`, `Mit Lexware verknüpft: ${r.linked.length}`, `Schon bekannt: ${r.known}`];
+              if (r.skipped.length) lines.push(`Übersprungen: ${r.skipped.map((x) => `${x.name} (${x.reason})`).join('; ')}`);
+              alert(lines.join('\n'));
+              route();
+            } catch (err) { d.close(); alert(err.message); }
+            resolve();
+          } }, 'Übernehmen'),
+          h('button', { onclick: () => { d.close(); resolve(); } }, 'Abbrechen')),
+      );
+    });
+  }
+  const importInput = h('input', { type: 'file', multiple: true, accept: '.csv,.vcf,.md,.txt,text/csv,text/vcard,text/markdown,text/plain', style: 'display:none' });
   importInput.addEventListener('change', async () => {
-    const file = importInput.files[0];
+    const files = [...importInput.files];
     importInput.value = '';
-    if (!file) return;
+    if (!files.length) return;
+    if (files.some((f) => /\.(csv|vcf)$/i.test(f.name))) { importContacts(files).catch((err) => alert(err.message)); return; }
+    const file = files[0];
     try {
       const list = parseLexwareList(await file.text());
       if (!list.length) throw new Error('In der Datei steht keine Kundenliste von Lexware.');
@@ -990,8 +1086,11 @@ async function kunden(main) {
       h('button', { type: 'button', onclick: () => jump('sec-haendler') }, `Händler (${haendlerRows.length})`)),
     h(
       'div',
-      { class: 'card', id: 'sec-kunden' },
-      h('div', { class: 'actions', style: 'justify-content:space-between;align-items:center;margin-bottom:10px' }, h('h2', { style: 'margin:0' }, 'Kunden'), h('div', { class: 'actions' }, h('button', { onclick: () => importInput.click() }, 'Aus Lexware übernehmen'), importInput, h('button', { class: 'primary', onclick: () => customerDialog(null) }, 'Neuer Kunde'))),
+      { class: 'card', id: 'sec-kunden',
+        ondragover: (e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); e.currentTarget.style.outline = '3px dashed var(--gelb, #F5C400)'; } },
+        ondragleave: (e) => { e.currentTarget.style.outline = ''; },
+        ondrop: (e) => { e.preventDefault(); e.currentTarget.style.outline = ''; const files = [...(e.dataTransfer?.files ?? [])]; if (files.length) importContacts(files).catch((err) => alert(err.message)); } },
+      h('div', { class: 'actions', style: 'justify-content:space-between;align-items:center;margin-bottom:10px' }, h('h2', { style: 'margin:0' }, 'Kunden'), h('div', { class: 'actions' }, h('button', { title: 'Lexware-Datei (CSV) hier ablegen oder auswählen', onclick: () => importInput.click() }, 'Aus Lexware übernehmen'), importInput, h('button', { class: 'primary', onclick: () => customerDialog(null) }, 'Neuer Kunde'))),
       customerRows.length || sleepingRows.length ? customerSearch : null,
       customerRows.length
         ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Nr.'), h('th', {}, 'Kunde'), h('th', {}, 'Adresse'), h('th', {}, 'Kontakt'), h('th', {}, 'Satz'), h('th', {}, 'Baust.'), h('th', {}, ''))), h('tbody', {}, customerRows))
