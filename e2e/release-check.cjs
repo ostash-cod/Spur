@@ -37,6 +37,16 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   await page.selectOption('#rb-kunde', { label: 'Kunde Zwei' });
   ok(await travel.isChecked(), 'Haken „Anfahrten“ bleibt nach Kundenwechsel');
   await page.selectOption('#rb-kunde', { label: 'Kunde Eins' });
+  // Anfahrt pro Tag: Liste erscheint, Haken weg wird mitgeschickt
+  await page.waitForSelector('.travel-days label:has-text("26.05.2026")');
+  ok(await page.locator('.travel-days input:checked').count() === 1, 'Tag mit Anfahrt ist angehakt');
+  await page.locator('.travel-days input').uncheck();
+  const [pv] = await Promise.all([page.waitForRequest((r) => r.url().includes('/api/reports/customer')), page.click('text=Vorschau')]);
+  ok(JSON.parse(pv.postData()).options.travel_skip.includes('2026-05-26'), 'Tag ohne Haken geht als „travel_skip“ an den Server');
+  await page.selectOption('#rb-kunde', { label: 'Kunde Zwei' });
+  await page.waitForTimeout(700);
+  ok(await page.locator('.travel-days').isHidden(), 'Anderer Kunde ohne Arbeit: keine Tage-Liste');
+  await page.selectOption('#rb-kunde', { label: 'Kunde Eins' });
   await travel.uncheck();
 
   // Freigeben

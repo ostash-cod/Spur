@@ -52,7 +52,7 @@ export async function buildCustomerReport(db, b, extra = {}) {
       options,
     });
     // Anfahrt: pro Arbeitstag eine Fahrt Firma → Kunde → Firma. Fahrzeit nach Google (zum Stundensatz), Kilometer mit 0,50 € pro km.
-    if (options.travel) {
+    if (options.travel && !extra.dryRun) {
       if (!address) return fail(400, 'Für die Anfahrt fehlt die Adresse des Kunden oder seiner Baustelle. Bitte bei „Kunden und Projekte“ eintragen.');
       if (rate == null) return fail(400, 'Für die Anfahrt braucht der Kunde einen Stundensatz.');
       const origin = company.address || 'Keltenstraße 31, 82343 Pöcking';
@@ -60,7 +60,8 @@ export async function buildCustomerReport(db, b, extra = {}) {
       try { one = await legFull(db, origin, address); } catch (e) { return fail(400, `Anfahrt: ${e.message}`); }
       const minutes = one.minutes * 2;
       const km = Math.round(one.km * 2 * 10) / 10;
-      const days = model.rows.filter((r) => r.persons.length).map((r) => ({
+      const skip = new Set(Array.isArray(options.travel_skip) ? options.travel_skip.filter((d) => isDateKey(d)) : []);
+      const days = model.rows.filter((r) => r.persons.length && !skip.has(r.date)).map((r) => ({
         label: r.label, weekday: r.weekday, persons: r.persons.length, minutes, km,
         // Fahrzeit zählt für jede Person (alle fahren hin und zurück), die Kilometer nur einmal (ein Transporter).
         timeAmount: Math.round((minutes / 60) * rate * r.persons.length * 100) / 100,
@@ -69,6 +70,7 @@ export async function buildCustomerReport(db, b, extra = {}) {
       const sum = (k) => Math.round(days.reduce((a, d) => a + d[k], 0) * 100) / 100;
       model.travel = { origin, destination: address, kmRate: KM_RATE, days, totals: { personMinutes: days.reduce((a, d) => a + d.minutes * d.persons, 0), km: sum('km'), timeAmount: sum('timeAmount'), kmAmount: sum('kmAmount') } };
     }
+    if (extra.dryRun) return { model, customer };
     Object.assign(model, extra);
     const pdf = await renderReportPdf(model);
     const name = reportFileName(model, type, b.from, b.to);
@@ -77,6 +79,17 @@ export async function buildCustomerReport(db, b, extra = {}) {
 }
 
 export function registerReportRoutes(app, { db, requireAdmin }) {
+  // Tage mit Arbeit im Zeitraum (für die Haken bei der Anfahrt). Body wie beim Kundenbericht, ohne PDF und ohne Google.
+  app.post('/api/reports/days', { preHandler: requireAdmin }, async (req, reply) => {
+    const r = await buildCustomerReport(db, { ...(req.body ?? {}), options: { ...(req.body?.options ?? {}), cols: { ...(req.body?.options?.cols ?? {}), amount: false, rate: false } } }, { dryRun: true });
+    if (r.error) return reply.code(r.code).send({ error: r.error });
+    return r.model.rows.filter((d) => d.persons.length).map((d) => ({
+      date: d.date, label: d.label, persons: d.persons.map((p) => p.name),
+      hours: Math.round(d.persons.reduce((a, p) => a + p.netto, 0) * 100) / 100,
+      max_hours: Math.max(...d.persons.map((p) => p.netto)),
+    }));
+  });
+
   // Kundenbericht als PDF. Body: { customer_id, type: 'week'|'month'|'range', from, to, options, download }
   app.post('/api/reports/customer', { preHandler: requireAdmin }, async (req, reply) => {
     const b = req.body ?? {};

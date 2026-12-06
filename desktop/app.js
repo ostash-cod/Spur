@@ -415,7 +415,34 @@ async function berichte(main) {
   const frame = h('iframe', { title: 'Vorschau Kundenbericht', style: 'width:100%;height:78vh;border:1px solid var(--linie);border-radius:8px;background:#fff;display:none' });
   let blobUrl = null;
 
-  const reportBody = () => ({ customer_id: Number(customerSel.value), type: typeSel.value === 'open' ? 'range' : typeSel.value, ...reportPeriod(typeSel.value === 'open' ? 'range' : typeSel.value, { from: fromIn.value, to: toIn.value, day: dayIn.value, month: monthIn.value }), options: readOptions() });
+  // Anfahrt pro Tag: Tage ohne Haken werden nicht berechnet (nur für diesen Bericht, wird nicht als Vorlage gemerkt).
+  const travelSkip = new Set();
+  const travelDaysBox = h('div', { class: 'travel-days', style: 'display:none;margin:-4px 0 12px 26px' });
+  const loadTravelDays = async () => {
+    const hide = () => { travelDaysBox.style.display = 'none'; travelDaysBox.replaceChildren(); };
+    if (!checks.travel.checked || !customerSel.value) return hide();
+    try {
+      if (typeSel.value === 'open') { await opening; if (!fromIn.value || !toIn.value) return hide(); }
+      const days = await api('/reports/days', { method: 'POST', body: reportBody() });
+      if (!days.length) return hide();
+      travelDaysBox.replaceChildren(
+        h('div', { class: 'hint', style: 'margin:0 0 4px' }, 'Anfahrt an diesen Tagen berechnen (Haken weg = an diesem Tag keine Anfahrt):'),
+        ...days.map((d) => h('label', { class: 'check' },
+          h('input', { type: 'checkbox', checked: !travelSkip.has(d.date), onchange: (e) => { if (e.target.checked) travelSkip.delete(d.date); else travelSkip.add(d.date); } }),
+          `${d.label}: ${d.persons.join(', ')}, ${String(d.hours).replace('.', ',')} h`,
+          d.max_hours < 4 ? h('span', { class: 'hint', style: 'margin-left:6px' }, '(kurzer Tag)') : null)),
+      );
+      travelDaysBox.style.display = 'block';
+    } catch { hide(); }
+  };
+  let travelDaysTimer = null;
+  const scheduleTravelDays = (e) => {
+    if (e?.target?.closest?.('.travel-days')) return;
+    if (e?.target === customerSel) travelSkip.clear();
+    clearTimeout(travelDaysTimer);
+    travelDaysTimer = setTimeout(loadTravelDays, 300);
+  };
+  const reportBody = () => ({ customer_id: Number(customerSel.value), type: typeSel.value === 'open' ? 'range' : typeSel.value, ...reportPeriod(typeSel.value === 'open' ? 'range' : typeSel.value, { from: fromIn.value, to: toIn.value, day: dayIn.value, month: monthIn.value }), options: { ...readOptions(), travel_skip: [...travelSkip] } });
 
   async function fetchReport(download) {
     if (!customerSel.value) throw new Error('Bitte zuerst einen Kunden wählen.');
@@ -583,6 +610,7 @@ async function berichte(main) {
       h('h2', { style: 'margin-top:18px' }, 'Spalten'),
       h('div', { class: 'row' }, colBoxes.map((b) => h('div', {}, b))),
       otherBoxes,
+      travelDaysBox,
       h('label', { for: 'rb-runden' }, 'Zeiten'),
       roundSel,
       h(
@@ -601,6 +629,8 @@ async function berichte(main) {
   );
   formCard = main.querySelector('.card');
   formCard.addEventListener('change', refreshIfOpen);
+  formCard.addEventListener('change', scheduleTravelDays);
+  scheduleTravelDays();
 }
 const statistik = placeholder('Statistik', 'Stunden und Umsatz pro Monat, Kunde und Projekt.', 'Schritt 7');
 

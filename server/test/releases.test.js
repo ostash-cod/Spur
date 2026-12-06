@@ -99,3 +99,30 @@ test('Agent: sieht nur freigegebene Zettel mit Positionen; melden nur mit dem Re
   // zweites Melden: Fehler
   assert.equal((await ag(markKey.key, 'POST', `/api/agent/releases/${a.id}/draft`, {})).statusCode, 409);
 });
+
+test('Anfahrt pro Tag: Tage ohne Haken zählen nicht; Tage-Liste für die Haken', async () => {
+  const { db, call, cust } = await setup();
+  db.prepare("INSERT OR REPLACE INTO secrets (name, value) VALUES ('google_maps_key', ?)").run('K'.repeat(39));
+  const payload = { customer_id: cust, type: 'range', from: '2026-11-20', to: '2026-11-23', options: { travel: true } };
+  const days = (await call('POST', '/api/reports/days', payload)).json();
+  assert.equal(days.length, 2);
+  assert.equal(days[0].date, '2026-11-20'); assert.deepEqual(days[0].persons, ['Mykhaylo']); assert.equal(days[0].hours, 5);
+  const real = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ routes: [{ distanceMeters: 3600, duration: '540s' }] }) });
+    const rel = async (skip) => (await call('POST', '/api/reports/release', { ...payload, options: { travel: true, travel_skip: skip } })).json();
+    const a = await rel(['2026-11-23']);
+    const model = JSON.parse(db.prepare('SELECT model FROM report_releases WHERE id = ?').get(a.id).model);
+    assert.equal(model.travel.days.length, 1);
+    assert.equal(model.travel.days[0].label.endsWith('20.11.2026'), true);
+    assert.equal(model.travel.totals.km, 7.2);
+    // Zettel zurückziehen, dann ohne Auslassung: beide Tage
+    await call('DELETE', `/api/releases/${a.id}`);
+    const b = await rel([]);
+    assert.equal(JSON.parse(db.prepare('SELECT model FROM report_releases WHERE id = ?').get(b.id).model).travel.days.length, 2);
+    // Positionen für den Agenten spiegeln das wider (zwei Tage Anfahrt: 2 × 18 Minuten)
+    const key = (await call('POST', '/api/agent-keys', { label: 'x' })).json().key;
+    const list = (await call('GET', '/api/agent/releases', undefined, key)).json();
+    assert.equal(list[0].positions.find((p) => p.art === 'Kilometer').menge, 14.4);
+  } finally { globalThis.fetch = real; }
+});
