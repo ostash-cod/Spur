@@ -34,7 +34,7 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   await page.goto(base + `/#/woche/${w.user.id}/${date}`); await page.waitForSelector('.wframe', { timeout: 8000 });
   ok((await page.locator('.wframe:not(.prev)').count()) === 1, 'schwarzer Rahmen für den Tag mit Zettel');
   ok((await page.textContent('.wframe-t')) === '07:00' && (await page.textContent('.wframe-b')) === '17:00', 'Rahmen 07:00 bis 17:00');
-  const hd = page.locator('.wframe-h.bottom'); const bb = await hd.boundingBox();
+  const hd = page.locator('.wframe-grip').last(); const bb = await hd.boundingBox();
   await page.mouse.move(bb.x + bb.width / 2, bb.y + 6); await page.mouse.down(); await page.mouse.move(bb.x + bb.width / 2, bb.y + 6 - 60); await page.mouse.up();
   await page.waitForTimeout(800);
   const sh = (await (await fetch(base + `/api/sheets?from=${date}&to=${date}&user_id=${w.user.id}`, { headers: { Authorization: `Bearer ${boss}` } })).json())[0];

@@ -232,3 +232,10 @@ main.wide .wcard { overflow: visible; }
 .wframe-t, .wframe-b { font-size: 10px; line-height: 13px; padding: 0 3px; right: 0; }
 .wframe-t { top: -13px; } .wframe-b { bottom: -13px; }
 .wnew { pointer-events: none; }
+
+/* Griffe zum Ziehen: gut sichtbar, immer oben auf den Balken */
+.wframe { z-index: 15; }
+.wframe-h { height: 20px; z-index: 20; display: flex; justify-content: center; align-items: center; }
+.wframe-h.top { top: -10px; } .wframe-h.bottom { bottom: -10px; }
+.wframe-grip { background: #111; color: #fff; font-size: 12px; line-height: 12px; width: 44px; text-align: center; border-radius: 6px; box-shadow: 0 0 0 2px #fff; }
+.wframe-h:hover .wframe-grip { background: #F5C400; color: #111; }

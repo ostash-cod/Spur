@@ -2529,7 +2529,7 @@ async function woche(main, userArg, dateStr, custArg) {
           h('span', { class: 'wframe-t' }, `${fmtTime(fs)}`), h('span', { class: 'wframe-b' }, `${fmtTime(fe)}`));
         if (sh && !locked) {
           for (const edge of ['top', 'bottom']) {
-            const hd = h('div', { class: `wframe-h ${edge}` });
+            const hd = h('div', { class: `wframe-h ${edge}`, title: edge === 'top' ? 'Beginn ziehen' : 'Ende ziehen' }, h('span', { class: 'wframe-grip' }, '≡'));
             hd.addEventListener('click', (e) => e.stopPropagation());
             hd.addEventListener('mousedown', (e) => {
               e.preventDefault(); e.stopPropagation();
