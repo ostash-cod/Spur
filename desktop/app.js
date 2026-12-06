@@ -2927,7 +2927,35 @@ async function einstellungen(main) {
     } }, 'Neuen Schlüssel erzeugen')),
   );
   loadAgentKeys();
-  main.replaceChildren(h('h1', {}, 'Einstellungen'), h('p', { class: 'sub' }, 'Firma, Standorte, Pausenregel und Sätze.'), form, backupCard, agentCard);
+  const mapsStatus = h('p', { class: 'hint' }, 'Lade …');
+  const mapsInput = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Google-Schlüssel hier einfügen', style: 'width:100%;font-family:monospace' });
+  const mapsResult = h('p', { class: 'hint' }, '');
+  const loadMaps = async () => {
+    try { const r = await api('/maps/key'); mapsStatus.textContent = r.set ? `Schlüssel ist eingetragen (endet auf ${r.hint}).` : 'Noch kein Schlüssel eingetragen.'; }
+    catch (ex) { mapsStatus.textContent = ex.message; }
+  };
+  const mapsCard = h('div', { class: 'card' },
+    h('h2', {}, 'Google-Karten (Entfernungen)'),
+    h('p', { class: 'hint' }, 'Für die Kilometer auf dem Kilometerzettel. Der Schlüssel bleibt auf dem Server. Er geht nie an Handys oder Browser. Füge ihn nur hier ein, nie im Chat.'),
+    mapsStatus, mapsInput,
+    h('div', { class: 'actions', style: 'margin-top:10px' },
+      h('button', { class: 'primary', onclick: async () => {
+        try { await api('/maps/key', { method: 'PUT', body: { key: mapsInput.value } }); mapsInput.value = ''; mapsResult.textContent = 'Gespeichert. Jetzt auf „Testen“ drücken.'; loadMaps(); }
+        catch (ex) { mapsResult.textContent = ex.message; }
+      } }, 'Speichern'),
+      h('button', { onclick: async () => {
+        mapsResult.textContent = 'Teste …';
+        try { const r = await api('/maps/test', { method: 'POST', body: {} }); mapsResult.textContent = `Funktioniert: Firma bis Lager sind ${String(r.km).replace('.', ',')} km, etwa ${r.minutes} Minuten.`; }
+        catch (ex) { mapsResult.textContent = ex.message; }
+      } }, 'Testen'),
+      h('button', { onclick: async () => {
+        if (!confirm('Google-Schlüssel entfernen?')) return;
+        try { await api('/maps/key', { method: 'DELETE' }); mapsResult.textContent = 'Entfernt.'; loadMaps(); } catch (ex) { mapsResult.textContent = ex.message; }
+      } }, 'Entfernen')),
+    mapsResult,
+  );
+  loadMaps();
+  main.replaceChildren(h('h1', {}, 'Einstellungen'), h('p', { class: 'sub' }, 'Firma, Standorte, Pausenregel und Sätze.'), form, backupCard, mapsCard, agentCard);
   watchPair($('firma-lat'), $('firma-lng'), sayStatus);
   watchPair($('lager-lat'), $('lager-lng'), sayStatus);
 }

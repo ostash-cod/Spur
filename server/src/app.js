@@ -8,6 +8,7 @@ import { registerReportRoutes } from './report-routes.js';
 import { registerNoteRoutes } from './notes.js';
 import { registerSheetRoutes } from './sheets.js';
 import { registerWeekSheetRoutes } from './weeksheets.js';
+import { registerMapsRoutes } from './maps.js';
 import { registerAgentRoutes } from './agent.js';
 import { registerBillingRoutes } from './billing.js';
 import { registerReceiptRoutes } from './receipts.js';
@@ -665,6 +666,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
   registerNoteRoutes(app, { db, requireUser, requireAdmin, photoDir: PHOTO_DIR });
   registerSheetRoutes(app, { db, requireUser, requireAdmin });
   registerWeekSheetRoutes(app, { db, requireUser, requireAdmin });
+  registerMapsRoutes(app, { db, requireAdmin });
   registerAgentRoutes(app, { db, requireAdmin });
   registerBillingRoutes(app, { db, requireAdmin });
   registerPayrollRoutes(app, { db, requireAdmin });
