@@ -759,5 +759,25 @@ test('Chef legt Zettel aus dem Tag an: Fahrten aus Lücken, 5 Minuten, Pause, ni
   // Bestätigte Woche bleibt gesperrt
   db2.prepare('DELETE FROM sheets').run();
   db2.prepare("INSERT INTO week_sheets (user_id, week_start, status, snapshot, sent_at) VALUES (?, '2026-11-16', 'confirmed', '{}', 1)").run(w.id);
-  assert.equal((await post({ user_id: w.id, date: '2026-11-20' })).statusCode, 409);
+  // Der Chef braucht keine Wochenbestätigung: seine eigene Woche ist nie gesperrt
+  assert.equal((await post({ user_id: w.id, date: '2026-11-20' })).statusCode, 201);
+});
+
+test('Bestätigte Woche eines Mitarbeiters: gesperrt, Chef kann sie wieder öffnen', async () => {
+  const db2 = openDb(':memory:');
+  const a = createUser(db2, { name: 'Chef', role: 'admin' });
+  const m = createUser(db2, { name: 'Misha' });
+  const app2 = await buildApp({ db: db2 });
+  const at = (await app2.inject({ method: 'POST', url: '/api/login', payload: { code: a.code } })).json().token;
+  const mt = (await app2.inject({ method: 'POST', url: '/api/login', payload: { code: m.code } })).json().token;
+  const auth = (t) => ({ authorization: `Bearer ${t}` });
+  const wid = Number(db2.prepare("INSERT INTO week_sheets (user_id, week_start, status, snapshot, sent_at, confirmed_at) VALUES (?, '2026-11-16', 'confirmed', '{}', 1, 2)").run(m.id).lastInsertRowid);
+  const bars = () => app2.inject({ method: 'POST', url: '/api/sheets/from-bars', headers: auth(at), payload: { user_id: m.id, week_start: '2026-11-16', date: '2026-11-20' } });
+  assert.equal((await bars()).statusCode, 409);
+  assert.equal((await app2.inject({ method: 'POST', url: `/api/week-sheets/${wid}/reopen`, headers: auth(mt), payload: {} })).statusCode, 403);
+  assert.equal((await app2.inject({ method: 'POST', url: `/api/week-sheets/${wid}/reopen`, headers: auth(at), payload: {} })).statusCode, 200);
+  assert.notEqual((await bars()).statusCode, 409);
+  // Der Chef kann seine eigene Woche nicht „bestätigen“
+  const cw = Number(db2.prepare("INSERT INTO week_sheets (user_id, week_start, status, snapshot, sent_at) VALUES (?, '2026-11-09', 'sent', '{}', 1)").run(a.id).lastInsertRowid);
+  assert.equal((await app2.inject({ method: 'POST', url: `/api/week-sheets/${cw}/confirm`, headers: auth(at), payload: { agree: true } })).statusCode, 400);
 });

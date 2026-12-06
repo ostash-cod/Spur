@@ -2757,7 +2757,7 @@ async function woche(main, userArg, dateStr, custArg) {
         fe = Math.max(fs, r5(Math.max(...real.map((b) => b.end))));
       }
       if (fs != null) {
-        const locked = weekSheet?.status === 'confirmed';
+        const locked = weekSheet?.status === 'confirmed' && user.role !== 'admin';
         const top = Math.max(0, yOf(fs, pd.d));
         const bottom = Math.min(colH, yOf(fe, pd.d));
         const frame = h('div', { class: `wframe${sh ? '' : ' prev'}`, style: `top:${top}px;height:${Math.max(4, bottom - top)}px`, title: sh ? 'Bezahlte Zeit laut Zettel. Oben oder unten ziehen zum Ändern.' : 'Vorschau: so würde der Zettel. „Wochenzettel erstellen“ macht ihn.' },
@@ -2920,7 +2920,10 @@ async function woche(main, userArg, dateStr, custArg) {
           try { await api('/week-sheets', { method: 'POST', body: { user_id: user.id, week_start: toDateStr(dates[0]) } }); route(); }
           catch (ex) { alert(ex.message); }
         } }, weekSheet ? 'Neu an den Mitarbeiter schicken' : 'Woche an den Mitarbeiter schicken'),
-        weekSheet?.status === 'confirmed' ? null : h('button', { onclick: () => takeDayDialog(user, users, dates, sites, () => route()) }, 'Tag vom Kollegen übernehmen'),
+        weekSheet?.status === 'confirmed' ? h('button', { onclick: async () => {
+          if (!confirm(`Die Woche von ${user.name} ist bestätigt und gesperrt.\n\nWillst du sie wieder öffnen? Dann kannst du ändern und die Woche danach neu zur Bestätigung schicken.`)) return;
+          try { await api(`/week-sheets/${weekSheet.id}/reopen`, { method: 'POST', body: {} }); route(); } catch (ex) { alert(ex.message); }
+        } }, 'Woche wieder öffnen') : h('button', { onclick: () => takeDayDialog(user, users, dates, sites, () => route()) }, 'Tag vom Kollegen übernehmen'),
         weekSheet ? h('button', { onclick: () => openPdf(`/week-sheets/${weekSheet.id}/pdf`).catch((ex) => alert(ex.message)) }, 'PDF ansehen') : null),
     ),
     h('p', { class: 'hint' }, 'Klick auf einen Block: Zeit, Betrag, Notiz und Fotos, dazu Bearbeiten, Teilen und Löschen. Klick auf den Tag oben: Tagesansicht.'),
@@ -3320,7 +3323,7 @@ async function lohn(main) {
         api(`/week-sheets?from=${ws}&to=${ws}&user_id=${uid}`),
       ]);
       const weekSheet = wsh[0] ?? null;
-      const locked = weekSheet?.status === 'confirmed';
+      const locked = weekSheet?.status === 'confirmed' && user.role !== 'admin';
       const sorted = [...sheets].sort((a, b) => a.date.localeCompare(b.date));
       const paid = (s) => Math.max(0, s.end - s.start - s.pause_min * 60000);
       const total = sorted.reduce((a, s) => a + paid(s), 0);

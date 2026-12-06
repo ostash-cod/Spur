@@ -1,5 +1,5 @@
 import { dateKey } from './report.js';
-import { touchWeek } from './weeksheets.js';
+import { touchWeek, isBoss } from './weeksheets.js';
 
 const R5 = 5 * 60000;
 const r5 = (ms) => Math.round(ms / R5) * R5;
@@ -30,7 +30,7 @@ export function sheetEditable(db, dayId) {
   const row = day && sheetRowOf(db, day);
   if (!row) return true;
   const ws = db.prepare('SELECT status FROM week_sheets WHERE user_id = ? AND week_start = ?').get(row.user_id, mondayKey(row.date));
-  return !(ws && ws.status === 'confirmed');
+  return !(ws && ws.status === 'confirmed' && !isBoss(db, row.user_id));
 }
 
 function mondayKey(date) {

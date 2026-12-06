@@ -36,11 +36,16 @@ function isoWeek(date) {
  * false = Woche ist bestätigt und gesperrt. Eine geschickte, noch nicht bestätigte Woche wird zurückgenommen
  * (der Chef muss sie nach der Änderung neu schicken).
  */
+/** Der Chef braucht keine Wochenbestätigung: seine eigenen Wochen sind nie gesperrt. */
+export function isBoss(db, userId) {
+  return db.prepare('SELECT role FROM users WHERE id = ?').get(userId)?.role === 'admin';
+}
+
 export function touchWeek(db, userId, date) {
   const ws = mondayOfDate(date);
   const row = db.prepare('SELECT id, status FROM week_sheets WHERE user_id = ? AND week_start = ?').get(userId, ws);
   if (!row) return true;
-  if (row.status === 'confirmed') return false;
+  if (row.status === 'confirmed' && !isBoss(db, userId)) return false;
   db.prepare('DELETE FROM week_sheets WHERE id = ?').run(row.id);
   return true;
 }
@@ -238,7 +243,8 @@ export function registerWeekSheetRoutes(app, { db, requireUser, requireAdmin }) 
     if (typeof b.week_start !== 'string' || !DATE_RE.test(b.week_start)) return reply.code(400).send({ error: 'Woche ungültig' });
     const ws = mondayOfDate(b.week_start);
     const old = db.prepare('SELECT * FROM week_sheets WHERE user_id = ? AND week_start = ?').get(user.id, ws);
-    if (old?.status === 'confirmed') return reply.code(409).send({ error: 'Diese Woche ist schon bestätigt und gesperrt' });
+    if (old?.status === 'confirmed') return reply.code(409).send({ error: 'Diese Woche ist schon bestätigt und gesperrt. Zuerst „Woche wieder öffnen“.' });
+    if (user.role === 'admin') return reply.code(400).send({ error: 'Der Chef braucht keine Wochenbestätigung' });
     const pend = db.prepare('SELECT date, data FROM sheets WHERE user_id = ? AND date >= ? AND date <= ?').all(user.id, ws, addDays(ws, 6)).filter((r) => JSON.parse(r.data).employee_version);
     if (pend.length) return reply.code(409).send({ error: `Für ${pend.map((r) => deDate(r.date)).join(', ')} hat ${user.name} den Tag später abgegeben. Bitte zuerst wählen, welche Fassung gilt.` });
     const snap = buildSnapshot(db, user, ws);
@@ -280,11 +286,20 @@ export function registerWeekSheetRoutes(app, { db, requireUser, requireAdmin }) 
     return rows.map(out);
   });
 
+  // Chef: eine bestätigte Woche wieder öffnen (z. B. aus Versehen bestätigt). Danach neu schicken.
+  app.post('/api/week-sheets/:id/reopen', { preHandler: requireAdmin }, async (req, reply) => {
+    const r = load(Number(req.params.id));
+    if (!r) return reply.code(404).send({ error: 'Wochenzettel nicht gefunden' });
+    db.prepare('DELETE FROM week_sheets WHERE id = ?').run(r.id);
+    return { ok: true };
+  });
+
   // Mitarbeiter: „Ich habe die Datei geprüft und bin einverstanden.“ Die Zeit ist die echte Zeit des Servers.
   app.post('/api/week-sheets/:id/confirm', { preHandler: requireUser }, async (req, reply) => {
     const r = load(Number(req.params.id));
     if (!r || r.user_id !== req.user.id) return reply.code(404).send({ error: 'Wochenzettel nicht gefunden' });
     if (r.status === 'confirmed') return reply.code(409).send({ error: 'Schon bestätigt' });
+    if (req.user.role === 'admin') return reply.code(400).send({ error: 'Der Chef braucht keine Wochenbestätigung' });
     if (req.body?.agree !== true) return reply.code(400).send({ error: 'Bitte bestätigen' });
     db.prepare("UPDATE week_sheets SET status = 'confirmed', confirmed_at = ?, reject_note = NULL WHERE id = ?").run(Date.now(), r.id);
     return out(load(r.id));

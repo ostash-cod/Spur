@@ -1,4 +1,4 @@
-import { touchWeek } from './weeksheets.js';
+import { touchWeek, isBoss } from './weeksheets.js';
 import { snapshotDay } from './daysync.js';
 import { dateKey, clock } from './report.js';
 import { mondayOfDate, addDays } from './weeksheets.js';
@@ -155,7 +155,7 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     if (!DATE_RE.test(b.week_start ?? '') || !db.prepare('SELECT 1 FROM users WHERE id = ?').get(userId)) return reply.code(400).send({ error: 'Mitarbeiter oder Woche ungültig' });
     const ws = mondayOfDate(b.week_start);
     const wk = db.prepare('SELECT status FROM week_sheets WHERE user_id = ? AND week_start = ?').get(userId, ws);
-    if (wk?.status === 'confirmed') return reply.code(409).send({ error: 'Diese Woche ist bestätigt und gesperrt' });
+    if (wk?.status === 'confirmed' && !isBoss(db, userId)) return reply.code(409).send({ error: 'Diese Woche ist bestätigt und gesperrt' });
     const made = [];
     const kept = [];
     const skipped = [];
