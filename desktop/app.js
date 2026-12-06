@@ -1400,6 +1400,12 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
       h('div', { class: 'actions', style: 'margin-top:14px;flex-wrap:wrap' },
         isSeg ? iconBtn('✎ Bearbeiten', () => { d.close(); editSegmentDialog(b, pd, note); }, { class: 'primary' }) : null,
         isSeg ? iconBtn('Teilen', () => { d.close(); splitDialog(b); }) : null,
+        isSeg && ['work', 'break', 'private'].includes(b.seg.kind) ? iconBtn('Kopieren', () => {
+          const st = b.site;
+          const cat = b.seg.kind !== 'work' ? b.seg.kind : st?.system ? 'ort' : st?.kind === 'haendler' ? 'haendler' : 'baustelle';
+          BALKEN_CLIP = { user_id: user.id, from_name: user.name, cat, site_id: b.seg.kind === 'work' ? b.seg.site_id ?? null : null, start: b.start, end: b.end, date: pd.key, label: blockName(b) };
+          d.close(); route();
+        }) : null,
         isSeg ? iconBtn('Löschen', () => deleteSegment(b, d), { class: 'small danger' }) : null,
         b.type === 'travel' && b.trip ? iconBtn('Fahrt ändern', () => { d.close(); tripDialog(b.day, b.trip, sites); }, { class: 'primary' }) : null,
         inDay ? null : h('a', { href: `#/mitarbeiter/${user.id}/${pd.key}`, onclick: () => d.close() }, 'Tagesansicht öffnen'),
@@ -1753,7 +1759,8 @@ function sheetEditDialog(sh, siteById, done) {
 }
 
 // Chef legt einen Balken an (Klick auf eine leere Stelle im Wochenbild). Gehört zur Kundenabrechnung, ändert keinen Zettel.
-function newBlockDialog(user, day, startMin, sites, done) {
+let BALKEN_CLIP = null; // kopierter Balken (zum Einfügen bei einem anderen Mitarbeiter)
+function newBlockDialog(user, day, startMin, sites, done, pre) {
   const date = toDateStr(day);
   const err = h('p', { class: 'error' });
   const hhmm = (m) => `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
@@ -1779,10 +1786,17 @@ function newBlockDialog(user, day, startMin, sites, done) {
   };
   kind.onchange = refill;
   refill();
+  if (pre) {
+    kind.value = pre.cat;
+    refill();
+    if (pre.site_id != null) site.value = String(pre.site_id);
+    start.value = hhmm(pre.startMin);
+    end.value = hhmm(pre.endMin);
+  }
   const toMs = (v) => new Date(`${date}T${v}`).getTime();
   const dlg = openDialog(
     h('h2', {}, `Balken anlegen · ${user.name} · ${date.split('-').reverse().join('.')}`),
-    h('p', { class: 'hint' }, 'Der Balken gehört zur Abrechnung mit dem Kunden. Den Zettel des Mitarbeiters ändert er nicht.'),
+    h('p', { class: 'hint' }, pre ? `Kopiert von ${pre.from_name}. Zeit und Baustelle kannst du noch ändern.` : 'Der Balken gehört zur Abrechnung mit dem Kunden. Den Zettel des Mitarbeiters ändert er nicht.'),
     h('p', {}, 'Von ', start, ' bis ', end),
     h('p', {}, 'Art ', kind), siteRow,
     err,
@@ -1798,6 +1812,49 @@ function newBlockDialog(user, day, startMin, sites, done) {
       } }, 'Anlegen'),
       h('button', { onclick: () => dlg.close() }, 'Abbrechen')),
   );
+}
+
+// Wenn bei einem Mitarbeiter das Handy ausfiel: die Balken eines Kollegen vom selben Tag übernehmen. Der Mitarbeiter bestätigt später die Woche.
+function takeDayDialog(user, users, dates, sites, done) {
+  const siteById = new Map(sites.map((x) => [x.id, x]));
+  const others = users.filter((u) => u.id !== user.id && u.role !== 'admin');
+  const err = h('p', { class: 'error' });
+  if (!others.length) { openDialog(h('h2', {}, 'Tag vom Kollegen übernehmen'), h('p', {}, 'Es gibt keinen anderen Mitarbeiter.'), h('div', { class: 'actions' }, h('button', { onclick: () => $('dialog').close() }, 'Schließen'))); return; }
+  const who = h('select', {}, others.map((u) => h('option', { value: u.id }, u.name)));
+  const dayS = h('select', {}, dates.map((d) => h('option', { value: toDateStr(d) }, `${WEEKDAYS[(d.getDay() + 6) % 7]} ${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.`)));
+  const list = h('div', {});
+  let items = [];
+  const load = async () => {
+    err.textContent = '';
+    const [y, m, dd] = dayS.value.split('-').map(Number);
+    const from = new Date(y, m - 1, dd).getTime();
+    try {
+      const days = await api(`/days?user_id=${who.value}&from=${from}&to=${from + 86400000}`);
+      items = days.flatMap((d) => (d.segments ?? []).filter((x) => !x.deleted_at && x.ended_at && ['work', 'break'].includes(x.kind)).map((x) => ({ x, cb: h('input', { type: 'checkbox', checked: true }) })));
+      list.replaceChildren(items.length
+        ? h('table', {}, h('tbody', {}, ...items.map(({ x, cb }) => h('tr', {}, h('td', {}, cb), h('td', {}, `${fmtTime(x.started_at)} bis ${fmtTime(x.ended_at)}`), h('td', {}, x.kind === 'break' ? 'Pause' : siteById.get(x.site_id)?.name ?? 'Baustelle')))))
+        : h('p', { class: 'hint' }, 'An diesem Tag hat der Kollege nichts aufgezeichnet.'));
+    } catch (ex) { err.textContent = ex.message; }
+  };
+  who.onchange = load; dayS.onchange = load;
+  const dlg = openDialog(
+    h('h2', {}, `Tag vom Kollegen übernehmen · für ${user.name}`),
+    h('p', { class: 'hint' }, 'Die Balken werden bei ' + user.name + ' mit denselben Zeiten angelegt. Prüfe danach, ob es wirklich so war. Der Mitarbeiter bestätigt die Woche.'),
+    h('p', {}, 'Kollege ', who, ' Tag ', dayS), list, err,
+    h('div', { class: 'actions' },
+      h('button', { class: 'primary', onclick: async () => {
+        const pick = items.filter((i) => i.cb.checked).map((i) => i.x);
+        if (!pick.length) { err.textContent = 'Bitte mindestens einen Balken auswählen'; return; }
+        let made = 0; const failed = [];
+        for (const x of pick) {
+          try { await api('/segments', { method: 'POST', body: { user_id: user.id, kind: x.kind, site_id: x.kind === 'work' ? x.site_id : null, started_at: x.started_at, ended_at: x.ended_at } }); made++; }
+          catch (ex) { failed.push(`${fmtTime(x.started_at)}: ${ex.message}`); }
+        }
+        if (failed.length) { err.textContent = `${made} angelegt. Nicht möglich: ${failed.join('; ')}`; if (made) done(); return; }
+        dlg.close(); done();
+      } }, 'Übernehmen'),
+      h('button', { onclick: () => dlg.close() }, 'Abbrechen')));
+  load();
 }
 
 // Chef trägt einen Tag nach, den der Mitarbeiter nicht aufgeschrieben hat. Danach kann er den Zettel wie jeden anderen bearbeiten.
@@ -2502,7 +2559,16 @@ async function woche(main, userArg, dateStr, custArg) {
     col.addEventListener('click', (e) => {
       if (e.target.closest('.wblock')) return;
       const min = snapMin(e);
-      newBlockDialog(user, pd.d, h0 * 60 + min, sites, () => route());
+      const clip = BALKEN_CLIP && BALKEN_CLIP.user_id !== user.id ? BALKEN_CLIP : null;
+      let pre;
+      if (clip) {
+        const mins = (ms) => { const x = new Date(ms); return x.getHours() * 60 + x.getMinutes(); };
+        const dur = Math.round((clip.end - clip.start) / 60000);
+        const same = clip.date === pd.key;
+        const st = same ? mins(clip.start) : h0 * 60 + min;
+        pre = { cat: clip.cat, site_id: clip.site_id, startMin: st, endMin: Math.min(24 * 60 - 5, same ? mins(clip.end) : st + dur), from_name: clip.from_name };
+      }
+      newBlockDialog(user, pd.d, h0 * 60 + min, sites, () => route(), pre);
     });
     const loose = notes.filter((n) => n.date === pd.key && n.site_id == null && n.kind !== 'material');
     return { pd, i, col, loose };
@@ -2580,10 +2646,17 @@ async function woche(main, userArg, dateStr, custArg) {
           try { await api('/week-sheets', { method: 'POST', body: { user_id: user.id, week_start: toDateStr(dates[0]) } }); route(); }
           catch (ex) { alert(ex.message); }
         } }, weekSheet ? 'Neu an den Mitarbeiter schicken' : 'Woche an den Mitarbeiter schicken'),
+        weekSheet?.status === 'confirmed' ? null : h('button', { onclick: () => takeDayDialog(user, users, dates, sites, () => route()) }, 'Tag vom Kollegen übernehmen'),
         weekSheet ? h('button', { onclick: () => openPdf(`/week-sheets/${weekSheet.id}/pdf`).catch((ex) => alert(ex.message)) }, 'PDF ansehen') : null),
     ),
     h('p', { class: 'hint' }, 'Klick auf einen Block: Zeit, Betrag, Notiz und Fotos, dazu Bearbeiten, Teilen und Löschen. Klick auf den Tag oben: Tagesansicht.'),
   );
+  if (BALKEN_CLIP) {
+    main.prepend(h('div', { class: 'card', style: 'padding:10px 16px;margin-bottom:12px;border-left:6px solid #F5C400' },
+      h('strong', {}, `Kopiert: ${BALKEN_CLIP.label} · ${fmtTime(BALKEN_CLIP.start)}–${fmtTime(BALKEN_CLIP.end)} (${BALKEN_CLIP.from_name})`),
+      h('span', { class: 'hint', style: 'margin-left:10px' }, BALKEN_CLIP.user_id === user.id ? 'Wechsle zu einem anderen Mitarbeiter und klicke auf eine freie Stelle.' : `Klicke auf eine freie Stelle bei ${user.name}, um den Balken einzufügen.`),
+      h('button', { class: 'small', style: 'margin-left:10px', onclick: () => { BALKEN_CLIP = null; route(); } }, 'Verwerfen')));
+  }
   // Höhe der festen Leiste merken, damit die Wochentage direkt darunter stehen bleiben.
   const bar = main.querySelector('.stickbar');
   if (bar) main.style.setProperty('--stickh', `${bar.offsetHeight}px`);
