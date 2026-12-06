@@ -3129,7 +3129,7 @@ async function lohn(main) {
         open.length ? h('p', { class: 'hint warn' }, `Noch nicht bestätigt: ${open.map((w) => `KW ${w.snapshot.kw}`).join(', ')}. Diese Tage fehlen hier.`) : null,
         h('p', { class: 'hint' }, 'Es zählen nur bestätigte Wochen. Kilometergeld: 0,30 € pro Kilometer mit dem Privatauto.'),
         okRow ? h('p', { class: 'hint ok' }, `OK gegeben am ${stamp(okRow.ok_at)} Uhr. Das ist die Grundlage für die Lohnabrechnung.`) : null,
-        days.length ? h('div', { class: 'actions' }, h('button', { class: okRow ? '' : 'primary', onclick: async () => {
+        days.length ? h('div', { class: 'actions' }, h('button', { onclick: () => openPdf(okRow ? `/month-sheets/${okRow.id}/pdf` : `/month-sheets/preview?user_id=${uid}&month=${monthIn.value}`).catch((ex) => { err.textContent = ex.message; }) }, okRow ? 'Monatszettel als PDF ansehen' : 'Vorschau ansehen'), h('button', { class: okRow ? '' : 'primary', onclick: async () => {
           if (!confirm(`Monatszettel ${String(m).padStart(2, '0')}/${y} für ${user.name} mit OK freigeben?\n\n${hours(total)} Std${km ? `, ${num(km)} km` : ''}. Das ist dann die Grundlage für die Lohnabrechnung.${open.length ? '\n\nAchtung: Es gibt noch Wochen ohne Bestätigung.' : ''}`)) return;
           try { await api('/month-sheets', { method: 'POST', body: { user_id: uid, month: monthIn.value } }); await showMonth(); } catch (ex) { err.textContent = ex.message; }
         } }, okRow ? 'Monatszettel neu mit OK freigeben' : 'Monatszettel OK')) : null));

@@ -71,41 +71,104 @@ function lineLabel(l) {
   return { break: 'Pause', private: 'Privat' }[l.kind] ?? l.kind;
 }
 
-export function renderWeekPdf(w) {
-  const doc = new PDFDocument({ size: 'A4', margin: 40, bufferPages: true });
+// Stundennachweis im Firmenstil: Kopf mit Firma und Mitarbeiter, blaue Tabelle (Datum, Von, Bis, Brutto, Pause, Netto),
+// Wochenende rosa, Summenzeile grün, darunter Ort/Datum und zwei Unterschriftszeilen.
+const BLUE = '#1F4E9E';
+const GREEN = '#C6E0B4';
+const ROSE = '#F8CBCB';
+const dec = (n) => n.toFixed(2).replace('.', ',');
+const WD2 = ['So.', 'Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.'];
+const wd2 = (d) => WD2[new Date(`${d}T12:00:00Z`).getUTCDay()];
+
+export function renderStundenPdf(o) {
+  const doc = new PDFDocument({ size: 'A4', margin: 40 });
   const chunks = [];
   doc.on('data', (c) => chunks.push(c));
   const done = new Promise((res) => doc.on('end', () => res(Buffer.concat(chunks))));
-  const snap = w.snapshot;
-  doc.font('Helvetica-Bold').fontSize(16).text(`Wochenzettel KW ${snap.kw}/${snap.year}`);
-  doc.font('Helvetica').fontSize(11).text(`${snap.user_name} · ${deDate(snap.week_start)} bis ${deDate(snap.week_end)}`).moveDown(0.8);
-  for (const d of snap.days) {
-    if (doc.y > 720) doc.addPage();
-    doc.font('Helvetica-Bold').fontSize(11).text(`${wdOf(d.date)} ${deDate(d.date)} · ${fmtTime(d.start)} bis ${fmtTime(d.end)} · Pause ${d.pause_min} Min · bezahlt ${fmtH(d.paid_ms)}${d.by_boss ? ' · vom Chef nachgetragen' : ''}`);
-    doc.font('Helvetica').fontSize(10);
-    for (const l of d.lines) {
-      if (doc.y > 770) doc.addPage();
-      doc.text(`${fmtTime(l.from)} bis ${fmtTime(l.to)}   ${lineLabel(l)}`, { indent: 12 });
-    }
-    doc.moveDown(0.6);
+  const L = 40, W = 515;
+  doc.font('Helvetica-Bold').fontSize(10).fillColor('#000000');
+  doc.text('Ostash Volodymyr', L, 40, { lineBreak: false });
+  doc.text('Fliesen, Trockenbau, Renovierungen', L, 53, { lineBreak: false });
+  doc.text(o.name, L, 40, { width: W, align: 'right', lineBreak: false });
+  doc.fontSize(14).text(o.title, L, 92, { width: W, align: 'center' });
+  doc.font('Helvetica').fontSize(8.5).text(o.range, L, 112, { width: W, align: 'center' });
+  const cols = [140, 65, 65, 80, 80, 85];
+  const heads = ['Datum', 'Von', 'Bis', 'Brutto', 'Pause', 'Netto'];
+  let y = 140;
+  const rowH = 17;
+  const cell = (cells, y0, h0, { fill, bold, color, align } = {}) => {
+    let x = L;
+    cells.forEach((t, i) => {
+      if (fill) doc.rect(x, y0, cols[i], h0).fill(fill);
+      doc.lineWidth(0.5).strokeColor('#000000').rect(x, y0, cols[i], h0).stroke();
+      doc.fillColor(color ?? '#000000').font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5);
+      doc.text(String(t), x + 4, y0 + (h0 - 8.5) / 2 + 0.5, { width: cols[i] - 8, align: align ?? (i === 0 ? 'left' : 'center'), lineBreak: false });
+      x += cols[i];
+    });
+  };
+  cell(heads, y, 22, { fill: BLUE, bold: true, color: '#FFFFFF' });
+  y += 22;
+  let sumB = 0, sumP = 0, sumN = 0;
+  let boss = false;
+  for (const r of o.rows) {
+    if (y > 740) { doc.addPage(); y = 50; }
+    const brut = Math.max(0, r.end - r.start) / 3600000;
+    const pause = r.pause_min / 60;
+    const net = Math.max(0, brut - pause);
+    sumB += brut; sumP += pause; sumN += net;
+    const wk = [0, 6].includes(new Date(`${r.date}T12:00:00Z`).getUTCDay());
+    if (r.by_boss) boss = true;
+    cell([`${wd2(r.date)} ${deDate(r.date).replace(/\.(\d{4})$/, '.$1')}${r.by_boss ? ' *' : ''}`, fmtTime(r.start), fmtTime(r.end), dec(brut), dec(pause), dec(net)], y, rowH, { fill: wk ? ROSE : null });
+    y += rowH;
   }
-  if (doc.y > 730) doc.addPage();
-  doc.font('Helvetica-Bold').fontSize(12).text(`Summe bezahlt: ${fmtH(snap.total_paid_ms)} · Privatauto: ${String(snap.km_privat).replace('.', ',')} km`).moveDown(1);
-  doc.font('Helvetica').fontSize(10);
-  if (w.status === 'confirmed') {
-    doc.text(`Dieser Zettel wurde vom Mitarbeiter geprüft und bestätigt am ${fmtStamp(w.confirmed_at)} Uhr.`);
-  } else if (w.status === 'preview') {
-    doc.text('VORSCHAU. Noch nicht an den Mitarbeiter geschickt.');
-  } else {
-    doc.text('Zur Prüfung durch den Mitarbeiter. Noch nicht bestätigt.');
-  }
-  const range = doc.bufferedPageRange();
-  for (let i = 0; i < range.count; i++) {
-    doc.switchToPage(range.start + i);
-    doc.fontSize(8).fillColor('#666666').text(`Seite ${i + 1} von ${range.count}`, 40, 810, { width: 515, align: 'right', lineBreak: false });
-  }
+  cell(['Gesamt', '', '', dec(sumB), dec(sumP), dec(sumN)], y, rowH, { fill: GREEN, bold: true });
+  y += rowH + 8;
+  if (boss) { doc.font('Helvetica').fontSize(8).fillColor('#444444').text('* vom Chef nachgetragen', L, y, { lineBreak: false }); y += 12; }
+  y += 22;
+  doc.font('Helvetica').fontSize(9).fillColor('#000000').text(`Pöcking, den ${o.place_date ?? '____________________'}`, L, y, { lineBreak: false });
+  y += 70;
+  // Unterschriftszeilen mit elektronischem Vermerk darüber
+  doc.fontSize(8).fillColor('#222222');
+  if (o.employer_note) doc.text(o.employer_note, L, y - 22, { width: 190, align: 'center' });
+  if (o.employee_note) doc.text(o.employee_note, 325, y - 22, { width: 230, align: 'center' });
+  doc.lineWidth(0.8).strokeColor('#000000').moveTo(L, y).lineTo(L + 190, y).stroke().moveTo(325, y).lineTo(555, y).stroke();
+  doc.fontSize(7.5).fillColor('#000000').text('Unterschrift Arbeitgeber', L, y + 4, { width: 190, align: 'center', lineBreak: false });
+  doc.text('Unterschrift Arbeitnehmer', 325, y + 4, { width: 230, align: 'center', lineBreak: false });
+  if (o.preview) doc.fontSize(8).fillColor('#B00020').text('VORSCHAU. Noch nicht verschickt.', L, y + 30, { lineBreak: false });
   doc.end();
   return done;
+}
+
+export function renderWeekPdf(w) {
+  const snap = w.snapshot;
+  const sentTxt = w.sent_at ? `Elektronisch geschickt am ${fmtStamp(w.sent_at)} Uhr` : null;
+  return renderStundenPdf({
+    name: snap.user_name,
+    title: `Stundennachweis KW ${snap.kw}`,
+    range: `${deDate(snap.week_start)} - ${deDate(snap.week_end)}`,
+    rows: snap.days,
+    place_date: w.status === 'confirmed' ? deDate(new Date(w.confirmed_at).toLocaleDateString('sv-SE', { timeZone: TZ })) : null,
+    employer_note: w.status === 'preview' ? null : sentTxt,
+    employee_note: w.status === 'confirmed' ? `Vom Mitarbeiter am Handy bestätigt am ${fmtStamp(w.confirmed_at)} Uhr` : w.status === 'preview' ? null : 'Noch nicht bestätigt',
+    preview: w.status === 'preview',
+  });
+}
+
+export function renderMonthPdf(m) {
+  const snap = m.snapshot;
+  const [y, mo] = m.month.split('-').map(Number);
+  const names = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+  const last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  return renderStundenPdf({
+    name: snap.user_name,
+    title: `Stundennachweis ${names[mo - 1]} ${y}`,
+    range: `01.${String(mo).padStart(2, '0')}.${y} - ${last}.${String(mo).padStart(2, '0')}.${y}`,
+    rows: snap.days.map((d) => ({ ...d })),
+    place_date: m.ok_at ? deDate(new Date(m.ok_at).toLocaleDateString('sv-SE', { timeZone: TZ })) : null,
+    employer_note: m.ok_at ? `Freigegeben am ${fmtStamp(m.ok_at)} Uhr` : null,
+    employee_note: 'Wochen vom Mitarbeiter bestätigt',
+    preview: !m.ok_at,
+  });
 }
 
 export function registerWeekSheetRoutes(app, { db, requireUser, requireAdmin }) {
@@ -123,7 +186,7 @@ export function registerWeekSheetRoutes(app, { db, requireUser, requireAdmin }) 
     const end = (() => { const d = new Date(`${month}-01T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCDate(0); return d.toISOString().slice(0, 10); })();
     const weeks = db.prepare("SELECT snapshot, status FROM week_sheets WHERE user_id = ? AND week_start >= ? AND week_start <= ? ORDER BY week_start").all(userId, addDays(first, -6), end);
     const confirmed = weeks.filter((w) => w.status === 'confirmed').map((w) => JSON.parse(w.snapshot));
-    const days = confirmed.flatMap((w) => w.days.map((d) => ({ date: d.date, kw: w.kw, paid_ms: d.paid_ms, km: Math.round(d.lines.filter((l) => l.kind === 'travel' && l.vehicle === 'privat').reduce((a, l) => a + (l.km ?? 0), 0) * 10) / 10 }))).filter((d) => d.date >= first && d.date <= end);
+    const days = confirmed.flatMap((w) => w.days.map((d) => ({ date: d.date, kw: w.kw, start: d.start, end: d.end, pause_min: d.pause_min, by_boss: d.by_boss === true, paid_ms: d.paid_ms, km: Math.round(d.lines.filter((l) => l.kind === 'travel' && l.vehicle === 'privat').reduce((a, l) => a + (l.km ?? 0), 0) * 10) / 10 }))).filter((d) => d.date >= first && d.date <= end);
     return { month, days, total_paid_ms: days.reduce((a, d) => a + d.paid_ms, 0), km_privat: Math.round(days.reduce((a, d) => a + d.km, 0) * 10) / 10, open_weeks: weeks.filter((w) => w.status !== 'confirmed').length };
   };
   app.post('/api/month-sheets', { preHandler: requireAdmin }, async (req, reply) => {
@@ -135,6 +198,25 @@ export function registerWeekSheetRoutes(app, { db, requireUser, requireAdmin }) 
     const snap = { ...data, user_name: user.name };
     db.prepare('INSERT INTO month_sheets (user_id, month, snapshot, ok_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, month) DO UPDATE SET snapshot = excluded.snapshot, ok_at = excluded.ok_at').run(user.id, b.month, JSON.stringify(snap), Date.now());
     return { ok: true, ok_at: db.prepare('SELECT ok_at FROM month_sheets WHERE user_id = ? AND month = ?').get(user.id, b.month).ok_at };
+  });
+  app.get('/api/month-sheets/preview', { preHandler: requireAdmin }, async (req, reply) => {
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(req.query.user_id));
+    const month = String(req.query.month ?? '');
+    if (!user || !/^\d{4}-\d{2}$/.test(month)) return reply.code(400).send({ error: 'Mitarbeiter oder Monat ungültig' });
+    const data = monthData(user.id, month);
+    if (!data.days.length) return reply.code(400).send({ error: 'In diesem Monat gibt es noch keine bestätigten Wochen' });
+    const pdf = await renderMonthPdf({ month, ok_at: null, snapshot: { ...data, user_name: user.name } });
+    reply.header('Content-Type', 'application/pdf');
+    reply.header('Content-Disposition', 'inline; filename="vorschau-monatszettel.pdf"');
+    return reply.send(pdf);
+  });
+  app.get('/api/month-sheets/:id/pdf', { preHandler: requireAdmin }, async (req, reply) => {
+    const r = db.prepare('SELECT * FROM month_sheets WHERE id = ?').get(Number(req.params.id));
+    if (!r) return reply.code(404).send({ error: 'Monatszettel nicht gefunden' });
+    const pdf = await renderMonthPdf({ month: r.month, ok_at: r.ok_at, snapshot: JSON.parse(r.snapshot) });
+    reply.header('Content-Type', 'application/pdf');
+    reply.header('Content-Disposition', 'inline; filename="monatszettel.pdf"');
+    return reply.send(pdf);
   });
   app.get('/api/month-sheets', { preHandler: requireAdmin }, async (req) => {
     const rows = req.query.user_id
@@ -175,7 +257,7 @@ export function registerWeekSheetRoutes(app, { db, requireUser, requireAdmin }) 
     if (!user || !DATE_RE.test(String(req.query.week_start ?? ''))) return reply.code(400).send({ error: 'Mitarbeiter oder Woche ungültig' });
     const snap = buildSnapshot(db, user, mondayOfDate(String(req.query.week_start)));
     if (!snap.days.length) return reply.code(400).send({ error: 'In dieser Woche gibt es noch keinen Zettel' });
-    const pdf = await renderWeekPdf({ status: 'preview', confirmed_at: null, snapshot: snap });
+    const pdf = await renderWeekPdf({ status: 'preview', confirmed_at: null, sent_at: null, snapshot: snap });
     reply.header('Content-Type', 'application/pdf');
     reply.header('Content-Disposition', 'inline; filename="vorschau-wochenzettel.pdf"');
     return reply.send(pdf);
@@ -223,7 +305,7 @@ export function registerWeekSheetRoutes(app, { db, requireUser, requireAdmin }) 
   app.get('/api/week-sheets/:id/pdf', { preHandler: requireUser }, async (req, reply) => {
     const r = load(Number(req.params.id));
     if (!r || (req.user.role !== 'admin' && r.user_id !== req.user.id)) return reply.code(404).send({ error: 'Wochenzettel nicht gefunden' });
-    const pdf = await renderWeekPdf({ status: r.status, confirmed_at: r.confirmed_at, snapshot: JSON.parse(r.snapshot) });
+    const pdf = await renderWeekPdf({ status: r.status, confirmed_at: r.confirmed_at, sent_at: r.sent_at, snapshot: JSON.parse(r.snapshot) });
     reply.header('Content-Type', 'application/pdf');
     reply.header('Content-Disposition', `inline; filename="wochenzettel.pdf"`);
     return reply.send(pdf);
