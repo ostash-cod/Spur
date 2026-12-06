@@ -361,7 +361,8 @@ async function berichte(main) {
   const loadTemplate = () => {
     let o = DEFAULTS;
     try {
-      const raw = storage('get', tplKey());
+      // Erst die Vorlage dieses Kunden, sonst die zuletzt benutzten Haken, sonst Standard.
+      const raw = storage('get', tplKey()) || storage('get', 'spur-bericht-zuletzt');
       if (raw) o = { ...DEFAULTS, ...JSON.parse(raw), cols: { ...DEFAULTS.cols, ...(JSON.parse(raw).cols ?? {}) } };
     } catch {
       /* Vorlage unlesbar: Standard nehmen */
@@ -370,6 +371,9 @@ async function berichte(main) {
   };
   customerSel.addEventListener('change', loadTemplate);
   loadTemplate();
+  // Jede Änderung an den Haken merken, damit sie beim Kundenwechsel und nächsten Besuch bleiben.
+  const saveLast = () => { try { storage('set', 'spur-bericht-zuletzt', JSON.stringify(readOptions())); } catch { /* egal */ } };
+  for (const el of [...Object.values(checks), roundSel]) el.addEventListener('change', saveLast);
 
   // Fehlt beim gewählten Kunden der Stundensatz, kann er gleich hier eingetragen werden.
   const rateIn = h('input', { id: 'rb-satz', inputmode: 'decimal', placeholder: 'Betrag in € eintragen', class: 'is-missing', style: 'width:200px' });
