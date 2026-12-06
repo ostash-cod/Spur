@@ -218,3 +218,12 @@ main.wide .wcard { overflow: visible; }
 .wcol { cursor: copy; }
 .wcol .wblock { cursor: pointer; }
 .wnew { position: absolute; left: 2px; right: 2px; height: 22px; background: #eceef1; border: 1px solid #d5d9df; border-radius: 4px; font-size: 12px; font-weight: 600; justify-content: space-between; align-items: center; padding: 0 6px; pointer-events: none; z-index: 3; }
+
+/* Schwarzer Rahmen = bezahlte Zeit des Tages */
+.wframe { position: absolute; left: 2px; right: 2px; border: 2px solid #111; border-radius: 4px; pointer-events: none; z-index: 6; box-sizing: border-box; }
+.wframe.prev { border-style: dashed; border-color: #666; }
+.wframe-t, .wframe-b { position: absolute; right: 2px; font-size: 11px; background: #111; color: #fff; padding: 0 4px; border-radius: 3px; line-height: 15px; }
+.wframe.prev .wframe-t, .wframe.prev .wframe-b { background: #666; }
+.wframe-t { top: -2px; } .wframe-b { bottom: -2px; }
+.wframe-h { position: absolute; left: 0; right: 0; height: 12px; cursor: ns-resize; pointer-events: auto; }
+.wframe-h.top { top: -7px; } .wframe-h.bottom { bottom: -7px; }

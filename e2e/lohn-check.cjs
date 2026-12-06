@@ -45,6 +45,8 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   await json('/week-sheets/' + (await (await fetch(base + '/api/week-sheets', { headers: { Authorization: `Bearer ${boss}` } })).json())[0].id + '/confirm', wt, { agree: true });
   await page.reload(); await page.waitForSelector('text=Gesperrt, liegt im Archiv');
   ok(await page.isVisible('text=29,0 km · 8,70 €'), 'Monatszettel: Kilometer und Betrag');
+  await page.click('button:has-text("Monatszettel OK")'); await page.waitForSelector('text=OK gegeben am');
+  ok(true, 'Monatszettel mit OK freigegeben');
   ok(errors.length === 0, 'keine Fehler im Browser ' + errors.join('; '));
   await browser.close();
 })().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => srv && srv.kill());

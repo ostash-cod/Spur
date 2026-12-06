@@ -107,6 +107,39 @@ export function renderWeekPdf(w) {
 }
 
 export function registerWeekSheetRoutes(app, { db, requireUser, requireAdmin }) {
+  db.exec(`CREATE TABLE IF NOT EXISTS month_sheets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    month TEXT NOT NULL,
+    snapshot TEXT NOT NULL,
+    ok_at INTEGER NOT NULL,
+    UNIQUE (user_id, month)
+  )`);
+  // Monatszettel: aus den bestätigten Wochen. Der Chef gibt ihn mit OK frei, er ist dann die Grundlage für die Lohnabrechnung.
+  const monthData = (userId, month) => {
+    const first = `${month}-01`;
+    const end = (() => { const d = new Date(`${month}-01T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCDate(0); return d.toISOString().slice(0, 10); })();
+    const weeks = db.prepare("SELECT snapshot, status FROM week_sheets WHERE user_id = ? AND week_start >= ? AND week_start <= ? ORDER BY week_start").all(userId, addDays(first, -6), end);
+    const confirmed = weeks.filter((w) => w.status === 'confirmed').map((w) => JSON.parse(w.snapshot));
+    const days = confirmed.flatMap((w) => w.days.map((d) => ({ date: d.date, kw: w.kw, paid_ms: d.paid_ms, km: Math.round(d.lines.filter((l) => l.kind === 'travel' && l.vehicle === 'privat').reduce((a, l) => a + (l.km ?? 0), 0) * 10) / 10 }))).filter((d) => d.date >= first && d.date <= end);
+    return { month, days, total_paid_ms: days.reduce((a, d) => a + d.paid_ms, 0), km_privat: Math.round(days.reduce((a, d) => a + d.km, 0) * 10) / 10, open_weeks: weeks.filter((w) => w.status !== 'confirmed').length };
+  };
+  app.post('/api/month-sheets', { preHandler: requireAdmin }, async (req, reply) => {
+    const b = req.body ?? {};
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(b.user_id));
+    if (!user || !/^\d{4}-\d{2}$/.test(b.month ?? '')) return reply.code(400).send({ error: 'Mitarbeiter oder Monat ungültig' });
+    const data = monthData(user.id, b.month);
+    if (!data.days.length) return reply.code(400).send({ error: 'In diesem Monat gibt es noch keine bestätigten Wochen' });
+    const snap = { ...data, user_name: user.name };
+    db.prepare('INSERT INTO month_sheets (user_id, month, snapshot, ok_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, month) DO UPDATE SET snapshot = excluded.snapshot, ok_at = excluded.ok_at').run(user.id, b.month, JSON.stringify(snap), Date.now());
+    return { ok: true, ok_at: db.prepare('SELECT ok_at FROM month_sheets WHERE user_id = ? AND month = ?').get(user.id, b.month).ok_at };
+  });
+  app.get('/api/month-sheets', { preHandler: requireAdmin }, async (req) => {
+    const rows = req.query.user_id
+      ? db.prepare('SELECT * FROM month_sheets WHERE user_id = ? ORDER BY month DESC').all(Number(req.query.user_id))
+      : db.prepare('SELECT * FROM month_sheets ORDER BY month DESC').all();
+    return rows.map((r) => ({ id: r.id, user_id: r.user_id, month: r.month, ok_at: r.ok_at, snapshot: JSON.parse(r.snapshot) }));
+  });
   const out = (r) => ({
     id: r.id, user_id: r.user_id, user_name: r.user_name, week_start: r.week_start, status: r.status,
     sent_at: r.sent_at, confirmed_at: r.confirmed_at, reject_note: r.reject_note, snapshot: JSON.parse(r.snapshot),

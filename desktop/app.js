@@ -2428,6 +2428,61 @@ async function woche(main, userArg, dateStr, custArg) {
     const shown = new Set();
     const col = h('div', { class: 'wcol', style: `height:${colH}px` }, ...[...Array(h1 - h0)].map((_, k) => h('div', { class: 'wline', style: `top:${(k + 1) * 60 * WEEK_PX_PER_MIN}px` })));
     for (const b of pd.blocks) col.append(blockEl(b, pd, shown));
+    // Schwarzer Rahmen = bezahlte Zeit dieses Tages (Zettel). Ohne Zettel: gestrichelte Vorschau nach den Regeln. Oben und unten ziehbar (5 Minuten), solange die Woche nicht bestätigt ist.
+    {
+      const sh = sheets.find((x) => x.date === pd.key);
+      const real = pd.blocks.filter((b) => b.type === 'site' && (b.seg.kind === 'work' || b.seg.kind === 'break') && !b.isPrivate);
+      let fs = null, fe = null;
+      if (sh) { fs = sh.start; fe = sh.end; }
+      else if (real.length) {
+        const first = Math.min(...real.map((b) => b.start));
+        const seven = new Date(pd.d.getFullYear(), pd.d.getMonth(), pd.d.getDate(), 7).getTime();
+        const r5 = (ms) => Math.floor((ms + 150000) / 300000) * 300000;
+        fs = first <= seven + 30 * 60000 ? seven : r5(first);
+        fe = Math.max(fs, r5(Math.max(...real.map((b) => b.end))));
+      }
+      if (fs != null) {
+        const locked = weekSheet?.status === 'confirmed';
+        const top = Math.max(0, yOf(fs, pd.d));
+        const bottom = Math.min(colH, yOf(fe, pd.d));
+        const frame = h('div', { class: `wframe${sh ? '' : ' prev'}`, style: `top:${top}px;height:${Math.max(4, bottom - top)}px`, title: sh ? 'Bezahlte Zeit laut Zettel. Oben oder unten ziehen zum Ändern.' : 'Vorschau: so würde der Zettel. „Wochenzettel erstellen“ macht ihn.' },
+          h('span', { class: 'wframe-t' }, `${fmtTime(fs)}`), h('span', { class: 'wframe-b' }, `${fmtTime(fe)}`));
+        if (sh && !locked) {
+          for (const edge of ['top', 'bottom']) {
+            const hd = h('div', { class: `wframe-h ${edge}` });
+            hd.addEventListener('click', (e) => e.stopPropagation());
+            hd.addEventListener('mousedown', (e) => {
+              e.preventDefault(); e.stopPropagation();
+              const base = new Date(pd.d.getFullYear(), pd.d.getMonth(), pd.d.getDate(), h0).getTime();
+              const colTop = col.getBoundingClientRect().top;
+              let cur = edge === 'top' ? sh.start : sh.end;
+              const move = (ev) => {
+                const min = Math.round(((ev.clientY - colTop) / WEEK_PX_PER_MIN) / 5) * 5;
+                let ms = base + min * 60000;
+                if (edge === 'top') ms = Math.min(ms, sh.end - 300000); else ms = Math.max(ms, sh.start + 300000);
+                cur = ms;
+                const t = edge === 'top' ? yOf(ms, pd.d) : yOf(sh.start, pd.d);
+                const bt = edge === 'bottom' ? yOf(ms, pd.d) : yOf(sh.end, pd.d);
+                frame.style.top = `${t}px`; frame.style.height = `${Math.max(4, bt - t)}px`;
+                frame.querySelector(edge === 'top' ? '.wframe-t' : '.wframe-b').textContent = fmtTime(ms);
+              };
+              const up = async () => {
+                document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up);
+                const changed = edge === 'top' ? cur !== sh.start : cur !== sh.end;
+                if (!changed) return;
+                try {
+                  await api(`/sheets/${sh.id}`, { method: 'PUT', body: { start: edge === 'top' ? cur : sh.start, end: edge === 'bottom' ? cur : sh.end, pause_min: sh.pause_min, lines: sh.lines } });
+                } catch (ex) { alert(ex.message); }
+                route();
+              };
+              document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
+            });
+            frame.append(hd);
+          }
+        }
+        col.append(frame);
+      }
+    }
     // Maus über eine leere Stelle: grauer Streifen "+ Zeiteintrag", Klick legt einen Balken an (wie bei Clockodo).
     const hint = h('div', { class: 'wnew', style: 'display:none' }, h('span', {}, '+ Zeiteintrag'), h('span', { class: 'wnew-t' }));
     col.append(hint);
@@ -2944,6 +2999,7 @@ async function lohn(main) {
     const last = toDateStr(new Date(y, m, 0));
     try {
       const wsh = await api(`/week-sheets?from=${toDateStr(new Date(y, m - 1, -5))}&to=${last}&user_id=${uid}`);
+      const okRow = (await api(`/month-sheets?user_id=${uid}`).catch(() => [])).find((r) => r.month === monthIn.value) ?? null;
       const conf = wsh.filter((w) => w.status === 'confirmed').sort((a, b) => a.week_start.localeCompare(b.week_start));
       const days = conf.flatMap((w) => w.snapshot.days.map((d) => ({ ...d, kw: w.snapshot.kw }))).filter((d) => d.date >= first && d.date <= last);
       const open = wsh.filter((w) => w.status !== 'confirmed');
@@ -2959,7 +3015,12 @@ async function lohn(main) {
                 h('tr', {}, h('td', {}, h('strong', {}, 'Summe')), h('td', {}), h('td', {}, h('strong', {}, `${hours(total)} Std`)), h('td', {}, h('strong', {}, km ? `${num(km)} km · ${num(km * rate, 2)} €` : '–')))))
           : h('p', { class: 'hint' }, 'In diesem Monat gibt es noch keine bestätigten Wochen.'),
         open.length ? h('p', { class: 'hint warn' }, `Noch nicht bestätigt: ${open.map((w) => `KW ${w.snapshot.kw}`).join(', ')}. Diese Tage fehlen hier.`) : null,
-        h('p', { class: 'hint' }, 'Es zählen nur bestätigte Wochen. Kilometergeld: 0,30 € pro Kilometer mit dem Privatauto.')));
+        h('p', { class: 'hint' }, 'Es zählen nur bestätigte Wochen. Kilometergeld: 0,30 € pro Kilometer mit dem Privatauto.'),
+        okRow ? h('p', { class: 'hint ok' }, `OK gegeben am ${stamp(okRow.ok_at)} Uhr. Das ist die Grundlage für die Lohnabrechnung.`) : null,
+        days.length ? h('div', { class: 'actions' }, h('button', { class: okRow ? '' : 'primary', onclick: async () => {
+          if (!confirm(`Monatszettel ${String(m).padStart(2, '0')}/${y} für ${user.name} mit OK freigeben?\n\n${hours(total)} Std${km ? `, ${num(km)} km` : ''}. Das ist dann die Grundlage für die Lohnabrechnung.${open.length ? '\n\nAchtung: Es gibt noch Wochen ohne Bestätigung.' : ''}`)) return;
+          try { await api('/month-sheets', { method: 'POST', body: { user_id: uid, month: monthIn.value } }); await showMonth(); } catch (ex) { err.textContent = ex.message; }
+        } }, okRow ? 'Monatszettel neu mit OK freigeben' : 'Monatszettel OK')) : null));
     } catch (e) { err.textContent = e.message; monthBox.replaceChildren(); }
   };
 
