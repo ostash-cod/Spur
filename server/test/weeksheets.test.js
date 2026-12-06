@@ -189,3 +189,30 @@ test('Wochenzettel aus den Balken: Rahmen ab 07:00, Pause nach Regel, bestehende
   assert.deepEqual(r2.json().kept, ['2026-11-11']);
   assert.deepEqual(r2.json().made, []);
 });
+
+test('Mitarbeiter gibt Tag später ab, den der Chef gemacht hat: Chef wählt', async () => {
+  const db = openDb(':memory:');
+  const a = createUser(db, { name: 'Chef', role: 'admin' });
+  const w = createUser(db, { name: 'Mitarbeiter' });
+  const app = await buildApp({ db });
+  const tok = async (c) => (await app.inject({ method: 'POST', url: '/api/login', payload: { code: c } })).json().token;
+  const [at, wt] = [await tok(a.code), await tok(w.code)];
+  const call = (m, u, t, p) => app.inject({ method: m, url: u, headers: { authorization: `Bearer ${t}` }, payload: p });
+  const s0 = Date.UTC(2026, 10, 11, 6, 0);
+  const body = (end) => ({ date: '2026-11-11', start: s0, end, pause_min: 30, lines: [{ kind: 'work', site_id: null, from: s0, to: end }] });
+  assert.equal((await call('POST', '/api/sheets/add-day', at, { user_id: w.id, ...body(s0 + 8 * 3600000) })).statusCode, 201);
+  const r = await call('POST', '/api/sheets', wt, body(s0 + 9 * 3600000));
+  assert.equal(r.json().pending, true);
+  const list = (await call('GET', '/api/sheets?from=2026-11-11&to=2026-11-11&user_id=' + w.id, at)).json();
+  assert.equal(list[0].end, s0 + 8 * 3600000); // Chef-Fassung bleibt
+  assert.equal(list[0].employee_version.end, s0 + 9 * 3600000);
+  // Woche schicken geht erst nach der Wahl
+  assert.equal((await call('POST', '/api/week-sheets', at, { user_id: w.id, week_start: '2026-11-09' })).statusCode, 409);
+  assert.equal((await call('POST', `/api/sheets/${list[0].id}/resolve`, wt, { take: 'employee' })).statusCode, 403);
+  assert.equal((await call('POST', `/api/sheets/${list[0].id}/resolve`, at, { take: 'employee' })).statusCode, 200);
+  const after = (await call('GET', '/api/sheets?from=2026-11-11&to=2026-11-11&user_id=' + w.id, at)).json()[0];
+  assert.equal(after.end, s0 + 9 * 3600000);
+  assert.equal(after.employee_version, undefined);
+  assert.equal(after.by_boss, undefined);
+  assert.equal((await call('POST', '/api/week-sheets', at, { user_id: w.id, week_start: '2026-11-09' })).statusCode, 200);
+});

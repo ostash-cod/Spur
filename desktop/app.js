@@ -1684,6 +1684,27 @@ function tripDialog(day, trip, sites) {
 }
 
 // Zettel vom Mitarbeiter korrigieren (Chef). Gespeichert wird nur der neue Stand, kein Änderungsverlauf.
+// Mitarbeiter hat einen Tag später abgegeben, den der Chef schon gemacht hat: beide Fassungen zeigen, Chef wählt.
+function pendingBox(sh, siteById, done) {
+  const ev = sh.employee_version;
+  if (!ev) return null;
+  const label = (l) => (l.kind === 'work' ? siteById.get(l.site_id)?.name ?? 'Baustelle' : { travel: 'Fahrt', break: 'Pause', private: 'Privat' }[l.kind]);
+  const paid = (x) => Math.max(0, x.end - x.start - x.pause_min * 60000);
+  const pick = async (take) => {
+    try { await api(`/sheets/${sh.id}/resolve`, { method: 'POST', body: { take } }); done(); } catch (ex) { alert(ex.message); }
+  };
+  return h('div', { style: 'background:#eee;color:#555;border-radius:8px;padding:10px 12px;margin:10px 0' },
+    h('strong', {}, `Der Mitarbeiter hat diesen Tag später abgegeben (${new Date(ev.submitted_at).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })} Uhr)`),
+    h('p', { style: 'margin:6px 0' }, `Seine Fassung: ${fmtTime(ev.start)} bis ${fmtTime(ev.end)}, Pause ${ev.pause_min} Min, bezahlt ${fmtDuration(paid(ev))}. Deine Fassung: ${fmtTime(sh.start)} bis ${fmtTime(sh.end)}, Pause ${sh.pause_min} Min, bezahlt ${fmtDuration(paid(sh))}.`),
+    h('table', {}, h('tbody', {}, ...ev.lines.map((l) => h('tr', {},
+      h('td', {}, `${fmtTime(l.from)} bis ${fmtTime(l.to)}`), h('td', {}, label(l)),
+      h('td', {}, l.kind === 'travel' ? (l.vehicle === 'firma' ? 'Firmenauto' : 'Privatauto') : ''),
+      h('td', {}, l.kind === 'travel' && l.km != null ? `${String(l.km).replace('.', ',')} km` : ''))))),
+    h('div', { class: 'actions' },
+      h('button', { class: 'primary', onclick: () => pick('employee') }, 'Seine Fassung übernehmen'),
+      h('button', { onclick: () => pick('boss') }, 'Bei meiner bleiben')));
+}
+
 function sheetEditDialog(sh, siteById, done) {
   const hm = (ms) => { const x = new Date(ms); return `${pad2(x.getHours())}:${pad2(x.getMinutes())}`; };
   const toMs = (v, fallback) => (/^\d{2}:\d{2}$/.test(v) ? new Date(`${sh.date}T${v}`).getTime() : fallback);
@@ -2004,6 +2025,7 @@ async function tagesansicht(main, userId, dateStr) {
             if (!confirm(`Den Zettel vom ${date.split('-').reverse().join('.')} von ${user.name} löschen?\n\nDie aufgezeichneten Zeiten bleiben. Nur der Zettel wird entfernt.`)) return;
             try { await api(`/sheets/${sh.id}`, { method: 'DELETE' }); route(); } catch (ex) { alert(ex.message); }
           } }, 'Tag löschen'), sh.by_boss ? h('strong', {}, ' · vom Chef nachgetragen') : null),
+          pendingBox(sh, siteById, () => route()),
           h('table', {}, h('tbody', {}, ...sh.lines.map((l) => h('tr', {},
             h('td', {}, `${fmtTime(l.from)} bis ${fmtTime(l.to)}`),
             h('td', {}, label(l)),
@@ -2863,6 +2885,7 @@ async function lohn(main) {
           h('h2', {}, `Wochenzettel · ${user.name}`),
           h('p', { class: st === 'confirmed' ? 'hint ok' : st === 'rejected' ? 'hint warn' : 'hint' }, msg),
           note ? h('p', { class: 'hint ok' }, note) : null,
+          ...sorted.filter((s) => s.employee_version).map((s) => h('div', {}, h('strong', {}, deDay(s.date)), pendingBox(s, siteById, () => showWeek()))),
           sorted.length
             ? h('table', {}, h('thead', {}, h('tr', {}, ...['Tag', 'Beginn', 'Ende', 'Pause', 'Bezahlt', 'Herkunft', ''].map((t) => h('th', {}, t)))),
                 h('tbody', {}, ...sorted.map((s) => h('tr', {},

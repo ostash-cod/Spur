@@ -122,6 +122,8 @@ export function registerWeekSheetRoutes(app, { db, requireUser, requireAdmin }) 
     const ws = mondayOfDate(b.week_start);
     const old = db.prepare('SELECT * FROM week_sheets WHERE user_id = ? AND week_start = ?').get(user.id, ws);
     if (old?.status === 'confirmed') return reply.code(409).send({ error: 'Diese Woche ist schon bestätigt und gesperrt' });
+    const pend = db.prepare('SELECT date, data FROM sheets WHERE user_id = ? AND date >= ? AND date <= ?').all(user.id, ws, addDays(ws, 6)).filter((r) => JSON.parse(r.data).employee_version);
+    if (pend.length) return reply.code(409).send({ error: `Für ${pend.map((r) => deDate(r.date)).join(', ')} hat ${user.name} den Tag später abgegeben. Bitte zuerst wählen, welche Fassung gilt.` });
     const snap = buildSnapshot(db, user, ws);
     if (!snap.days.length) return reply.code(400).send({ error: 'In dieser Woche gibt es noch keinen abgegebenen Tageszettel' });
     db.prepare(

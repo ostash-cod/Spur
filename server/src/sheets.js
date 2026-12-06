@@ -38,6 +38,16 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     const v = validate(req.body ?? {});
     if (v.error) return reply.code(400).send({ error: v.error });
     if (!touchWeek(db, req.user.id, v.date)) return reply.code(409).send({ error: 'Diese Woche ist bestätigt und gesperrt' });
+    // Der Chef hat den Tag schon gemacht (nachgetragen oder aus den Balken): die Fassung des Mitarbeiters wird daneben gelegt, der Chef wählt.
+    const ex = db.prepare('SELECT id, data FROM sheets WHERE user_id = ? AND date = ?').get(req.user.id, v.date);
+    if (ex) {
+      const cur = JSON.parse(ex.data);
+      if (cur.by_boss === true || cur.from_bars === true) {
+        const { start, end, pause_min, lines } = JSON.parse(v.data);
+        db.prepare('UPDATE sheets SET data = ?, updated_at = ? WHERE id = ?').run(JSON.stringify({ ...cur, employee_version: { start, end, pause_min, lines, submitted_at: Date.now() } }), Date.now(), ex.id);
+        return { ok: true, pending: true };
+      }
+    }
     db.prepare(
       `INSERT INTO sheets (user_id, date, submitted_at, data) VALUES (?, ?, ?, ?)
        ON CONFLICT(user_id, date) DO UPDATE SET submitted_at = excluded.submitted_at, data = excluded.data`,
@@ -153,6 +163,7 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
       const f = frameFromBars(userId, date);
       if (f.skip) { if (!exists) skipped.push({ date, why: f.skip }); else kept.push(date); continue; }
       const v = validate(f);
+      if (!v.error) v.data = JSON.stringify({ ...JSON.parse(v.data), from_bars: true });
       if (v.error) { skipped.push({ date, why: v.error }); continue; }
       touchWeek(db, userId, date);
       db.prepare(
@@ -188,6 +199,23 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     return { ok: true };
   });
 
+  // Chef wählt, wenn Mitarbeiter und Chef denselben Tag haben: die Fassung des Mitarbeiters übernehmen oder bei der eigenen bleiben.
+  app.post('/api/sheets/:id/resolve', { preHandler: requireAdmin }, async (req, reply) => {
+    const row = db.prepare('SELECT * FROM sheets WHERE id = ?').get(Number(req.params.id));
+    if (!row) return reply.code(404).send({ error: 'Zettel nicht gefunden' });
+    const cur = JSON.parse(row.data);
+    if (!cur.employee_version) return reply.code(409).send({ error: 'Hier gibt es nichts zu wählen' });
+    const take = req.body?.take;
+    if (take !== 'employee' && take !== 'boss') return reply.code(400).send({ error: 'Bitte wählen: Mitarbeiter oder eigene Fassung' });
+    if (!touchWeek(db, row.user_id, row.date)) return reply.code(409).send({ error: 'Diese Woche ist bestätigt und gesperrt' });
+    const { employee_version: ev, ...rest } = cur;
+    const data = take === 'employee'
+      ? JSON.stringify({ start: ev.start, end: ev.end, pause_min: ev.pause_min, lines: ev.lines })
+      : JSON.stringify(rest);
+    db.prepare('UPDATE sheets SET data = ?, submitted_at = ?, updated_at = ? WHERE id = ?').run(data, take === 'employee' ? ev.submitted_at : row.submitted_at, Date.now(), row.id);
+    return { ok: true };
+  });
+
   // Chef: Zettel korrigieren (bleibt gleich aufgebaut, kein Änderungsverlauf). Gesperrte Wochen bleiben gesperrt.
   app.put('/api/sheets/:id', { preHandler: requireAdmin }, async (req, reply) => {
     const row = db.prepare('SELECT * FROM sheets WHERE id = ?').get(Number(req.params.id));
@@ -199,8 +227,10 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     const around = db.prepare('SELECT id, started_at FROM days WHERE user_id = ? AND started_at >= ? AND started_at < ?')
       .all(row.user_id, Date.parse(`${row.date}T00:00:00Z`) - 86400000, Date.parse(`${row.date}T00:00:00Z`) + 2 * 86400000);
     for (const d of around) if (dateKey(d.started_at) === row.date) snapshotDay(db, d.id);
-    const byBoss = JSON.parse(row.data).by_boss === true;
-    const data = byBoss ? JSON.stringify({ ...JSON.parse(v.data), by_boss: true }) : v.data;
+    const cur = JSON.parse(row.data);
+    const keep = {};
+    for (const k of ['by_boss', 'from_bars', 'employee_version']) if (cur[k] != null && cur[k] !== false) keep[k] = cur[k];
+    const data = Object.keys(keep).length ? JSON.stringify({ ...JSON.parse(v.data), ...keep }) : v.data;
     db.prepare('UPDATE sheets SET data = ?, updated_at = ? WHERE id = ?').run(data, Date.now(), row.id);
     return { ok: true };
   });
