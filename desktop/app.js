@@ -1751,10 +1751,26 @@ function newBlockDialog(user, day, startMin, sites, done) {
   const hhmm = (m) => `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
   const start = h('input', { type: 'time', step: 300, value: hhmm(startMin), style: 'width:auto' });
   const end = h('input', { type: 'time', step: 300, value: hhmm(Math.min(24 * 60 - 5, startMin + 120)), style: 'width:auto' });
-  const kind = h('select', {}, h('option', { value: 'work' }, 'Arbeit auf Baustelle'), h('option', { value: 'break' }, 'Pause'), h('option', { value: 'private' }, 'Privat'));
-  const site = h('select', {}, ...sites.filter((x) => !x.archived).map((x) => h('option', { value: x.id }, x.name)));
-  const siteRow = h('p', {}, 'Baustelle ', site);
-  kind.onchange = () => { siteRow.style.display = kind.value === 'work' ? '' : 'none'; };
+  // Art zuerst: Baustelle (die wichtigste), Händler, Lager/Firma, Pause, Privat. Die Liste darunter zeigt nur, was zur Art passt.
+  const live = sites.filter((x) => !x.archived && x.active !== false);
+  const lists = {
+    baustelle: live.filter((x) => !x.system && x.kind !== 'haendler'),
+    haendler: live.filter((x) => !x.system && x.kind === 'haendler'),
+    ort: live.filter((x) => x.system),
+  };
+  const kind = h('select', {}, h('option', { value: 'baustelle' }, 'Baustelle'), h('option', { value: 'haendler' }, 'Händler (Baumarkt, Großhandel)'), h('option', { value: 'ort' }, 'Lager / Firma'), h('option', { value: 'break' }, 'Pause'), h('option', { value: 'private' }, 'Privat'));
+  const site = h('select', {});
+  const siteLabel = h('span', {}, 'Baustelle ');
+  const siteRow = h('p', {}, siteLabel, site);
+  const refill = () => {
+    const k = kind.value;
+    const list = lists[k] ?? [];
+    site.replaceChildren(...list.map((x) => h('option', { value: x.id }, x.name)));
+    siteLabel.textContent = k === 'haendler' ? 'Händler ' : k === 'ort' ? 'Ort ' : 'Baustelle ';
+    siteRow.style.display = lists[k] ? '' : 'none';
+  };
+  kind.onchange = refill;
+  refill();
   const toMs = (v) => new Date(`${date}T${v}`).getTime();
   const dlg = openDialog(
     h('h2', {}, `Balken anlegen · ${user.name} · ${date.split('-').reverse().join('.')}`),
@@ -1766,7 +1782,8 @@ function newBlockDialog(user, day, startMin, sites, done) {
       h('button', { class: 'primary', onclick: async () => {
         try {
           if (!start.value || !end.value) throw new Error('Bitte Von und Bis eintragen');
-          await api('/segments', { method: 'POST', body: { user_id: user.id, kind: kind.value, site_id: kind.value === 'work' ? Number(site.value) : null, started_at: toMs(start.value), ended_at: toMs(end.value) } });
+          if (lists[kind.value] && !site.value) throw new Error('Bitte auswählen, wo der Balken hingehört');
+          await api('/segments', { method: 'POST', body: { user_id: user.id, kind: lists[kind.value] ? 'work' : kind.value, site_id: lists[kind.value] ? Number(site.value) : null, started_at: toMs(start.value), ended_at: toMs(end.value) } });
           dlg.close();
           done();
         } catch (ex) { err.textContent = ex.message; }
