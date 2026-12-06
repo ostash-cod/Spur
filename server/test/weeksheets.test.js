@@ -134,3 +134,21 @@ test('Wochenzettel: Chef trägt Tag nach und löscht Tag, nur in unbestätigter 
   const pdf = await call('GET', `/api/week-sheets/${sent2.json().id}/pdf`, at);
   assert.equal(pdf.statusCode, 200);
 });
+
+test('Bestätigung entfernt die Vorher-Fassungen der Woche', async () => {
+  const db = openDb(':memory:');
+  const a = createUser(db, { name: 'Chef', role: 'admin' });
+  const w = createUser(db, { name: 'Mitarbeiter' });
+  const app = await buildApp({ db });
+  const tok = async (c) => (await app.inject({ method: 'POST', url: '/api/login', payload: { code: c } })).json().token;
+  const [at, wt] = [await tok(a.code), await tok(w.code)];
+  const call = (m, u, t, p) => app.inject({ method: m, url: u, headers: { authorization: `Bearer ${t}` }, payload: p });
+  const t0 = Date.UTC(2026, 10, 9, 6, 0);
+  const dayId = Number(db.prepare('INSERT INTO days (user_id, started_at, ended_at, client_id) VALUES (?, ?, ?, ?)').run(w.id, t0, t0 + 9 * 3600000, 'x-0001-abc').lastInsertRowid);
+  db.prepare('INSERT INTO day_originals (day_id, snapshot, saved_at) VALUES (?, ?, ?)').run(dayId, '{}', Date.now());
+  await call('POST', '/api/sheets', wt, { date: '2026-11-09', start: t0, end: t0 + 9 * 3600000, pause_min: 30, lines: [] });
+  const sent = await call('POST', '/api/week-sheets', at, { user_id: w.id, week_start: '2026-11-09' });
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM day_originals').get().c, 1, 'vor der Bestätigung bleibt die Skizze');
+  assert.equal((await call('POST', `/api/week-sheets/${sent.json().id}/confirm`, wt, { agree: true })).statusCode, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM day_originals').get().c, 0, 'nach der Bestätigung weg');
+});

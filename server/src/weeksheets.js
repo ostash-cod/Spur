@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { dateKey } from './report.js';
 
 // Wochenzettel: Der Chef prüft die Tageszettel einer Woche, korrigiert sie bei Bedarf und schickt die Woche
 // an den Mitarbeiter. Der Mitarbeiter bestätigt am Handy („geprüft und einverstanden“) mit dem echten Datum.
@@ -156,6 +157,12 @@ export function registerWeekSheetRoutes(app, { db, requireUser, requireAdmin }) 
     if (r.status === 'confirmed') return reply.code(409).send({ error: 'Schon bestätigt' });
     if (req.body?.agree !== true) return reply.code(400).send({ error: 'Bitte bestätigen' });
     db.prepare("UPDATE week_sheets SET status = 'confirmed', confirmed_at = ?, reject_note = NULL WHERE id = ?").run(Date.now(), r.id);
+    // Wie beim Papierzettel: Mit der Bestätigung gilt der Zettel. Die Vorher-Fassungen (Skizzen) dieser Woche werden entfernt.
+    const wEnd = addDays(r.week_start, 6);
+    const base = Date.parse(`${r.week_start}T00:00:00Z`);
+    const wDays = db.prepare('SELECT id, started_at FROM days WHERE user_id = ? AND started_at >= ? AND started_at < ?').all(r.user_id, base - 86400000, base + 8 * 86400000)
+      .filter((d) => dateKey(d.started_at) >= r.week_start && dateKey(d.started_at) <= wEnd);
+    for (const d of wDays) db.prepare('DELETE FROM day_originals WHERE day_id = ?').run(d.id);
     return out(load(r.id));
   });
 

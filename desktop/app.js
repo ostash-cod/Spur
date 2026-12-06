@@ -1743,6 +1743,7 @@ function addDayDialog(user, date, sites, done) {
         try {
           if (!site.value) throw new Error('Bitte eine Baustelle wählen');
           if (!start.value || !end.value) throw new Error('Bitte Beginn und Ende eintragen');
+          if ((Date.now() - new Date(`${date}T12:00`).getTime()) / 86400000 > 7 && !confirm('Dieser Tag liegt mehr als 7 Tage zurück. Am Bau soll die Arbeitszeit spätestens nach 7 Tagen aufgeschrieben sein. Trotzdem nachtragen?')) return;
           const s0 = toMs(start.value);
           const e0 = toMs(end.value);
           await api('/sheets/add-day', { method: 'POST', body: { user_id: user.id, date, start: s0, end: e0, pause_min: Number(pause.value) || 0, lines: [{ kind: 'work', site_id: Number(site.value), from: s0, to: e0 }] } });
