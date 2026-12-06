@@ -411,9 +411,9 @@ export function renderReportPdf(model) {
   if (model.travel && model.travel.days.length) {
     const t = model.travel;
     const tcols = [
-      { title: 'Datum', w: dateW }, { title: 'Fahrzeit hin und zurück', w: 0 }, { title: 'Kilometer hin und zurück', w: 0 }, { title: 'Fahrzeit-Betrag', w: 0 }, { title: `Km-Betrag (${fmtEur(t.kmRate)} pro km)`, w: 0 },
+      { title: 'Datum', w: dateW }, { title: 'Personen', w: 0 }, { title: 'Fahrzeit je Person', w: 0 }, { title: 'Kilometer', w: 0 }, { title: 'Fahrzeit-Betrag', w: 0 }, { title: 'Km-Betrag', w: 0 },
     ];
-    const rest = (contentW - dateW) / 4;
+    const rest = (contentW - dateW) / 5;
     let tx = left;
     for (const c of tcols) { if (!c.w) c.w = rest; c.x = tx; tx += c.w; }
     const rowH = P_LINE + 2 * PAD;
@@ -422,8 +422,11 @@ export function renderReportPdf(model) {
     if (y + 3 * rowH + 24 > limit) { doc.addPage(); y = 36; }
     y += 14;
     setFont(true, 10);
-    doc.text(`Anfahrt (hin und zurück, Firma bis ${model.customer.name ?? 'Kunde'})`, left, y, { lineBreak: false });
-    y += 16;
+    doc.text(`Anfahrt (hin und zurück, von der Firma bis ${model.customer.name ?? 'zum Kunden'})`, left, y, { lineBreak: false });
+    y += 14;
+    setFont(false, 8);
+    doc.fillColor('#444444').text(`Fahrzeit für jede Person, Kilometer einmal (ein Fahrzeug), ${fmtEur(t.kmRate)} pro Kilometer.`, left, y, { lineBreak: false });
+    y += 12;
     const drawT = (cells, fill, bold, align) => {
       tcols.forEach((c, i) => cell(c, y, rowH, fill, [{ text: cells[i], bold, align: i === 0 ? 'left' : align, size: i === 0 || align === 'center' ? undefined : undefined, dy: PAD, fit: true }]));
       y += rowH;
@@ -431,13 +434,13 @@ export function renderReportPdf(model) {
     drawT(tcols.map((c) => c.title), '#DCDCDC', true, 'center');
     for (const d of t.days) {
       if (y + rowH > limit) { doc.addPage(); y = 36; drawT(tcols.map((c) => c.title), '#DCDCDC', true, 'center'); }
-      drawT([d.label, mins(d.minutes), kmTxt(d.km), fmtEur(d.timeAmount), fmtEur(d.kmAmount)], o.weekend_color && d.weekday >= 5 ? '#F9D6DC' : '#FFFFFF', false, 'right');
+      drawT([d.label, String(d.persons), mins(d.minutes), kmTxt(d.km), fmtEur(d.timeAmount), fmtEur(d.kmAmount)], o.weekend_color && d.weekday >= 5 ? '#F9D6DC' : '#FFFFFF', false, 'right');
     }
     if (y + 2 * rowH > limit) { doc.addPage(); y = 36; }
-    drawT(['Anfahrt gesamt', mins(t.totals.minutes), kmTxt(t.totals.km), fmtEur(t.totals.timeAmount), fmtEur(t.totals.kmAmount)], '#FFFFFF', true, 'right');
+    drawT(['Anfahrt gesamt', '', mins(t.totals.personMinutes), kmTxt(t.totals.km), fmtEur(t.totals.timeAmount), fmtEur(t.totals.kmAmount)], '#FFFFFF', true, 'right');
     // Gesamtsumme mit Anfahrt
     const grand = Math.round((model.totals.betrag + t.totals.timeAmount + t.totals.kmAmount) * 100) / 100;
-    const gw = tcols[3].w + tcols[4].w;
+    const gw = tcols[4].w + tcols[5].w;
     cell({ x: left, w: contentW - gw }, y, rowH, '#FFFFFF', [{ text: 'Gesamtsumme mit Anfahrt', bold: true, dy: PAD }]);
     cell({ x: left + contentW - gw, w: gw }, y, rowH, '#FFFFFF', [{ text: fmtEur(grand), bold: true, align: 'right', dy: PAD }]);
     y += rowH;

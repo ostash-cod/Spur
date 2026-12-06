@@ -60,12 +60,13 @@ export function registerReportRoutes(app, { db, requireAdmin }) {
       const minutes = one.minutes * 2;
       const km = Math.round(one.km * 2 * 10) / 10;
       const days = model.rows.filter((r) => r.persons.length).map((r) => ({
-        label: r.label, weekday: r.weekday, minutes, km,
-        timeAmount: Math.round((minutes / 60) * rate * 100) / 100,
+        label: r.label, weekday: r.weekday, persons: r.persons.length, minutes, km,
+        // Fahrzeit zählt für jede Person (alle fahren hin und zurück), die Kilometer nur einmal (ein Transporter).
+        timeAmount: Math.round((minutes / 60) * rate * r.persons.length * 100) / 100,
         kmAmount: Math.round(km * KM_RATE * 100) / 100,
       }));
       const sum = (k) => Math.round(days.reduce((a, d) => a + d[k], 0) * 100) / 100;
-      model.travel = { origin, destination: address, kmRate: KM_RATE, days, totals: { minutes: sum('minutes'), km: sum('km'), timeAmount: sum('timeAmount'), kmAmount: sum('kmAmount') } };
+      model.travel = { origin, destination: address, kmRate: KM_RATE, days, totals: { personMinutes: days.reduce((a, d) => a + d.minutes * d.persons, 0), km: sum('km'), timeAmount: sum('timeAmount'), kmAmount: sum('kmAmount') } };
     }
     const pdf = await renderReportPdf(model);
     const name = reportFileName(model, type, b.from, b.to);
