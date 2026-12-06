@@ -3086,16 +3086,17 @@ async function lohn(main) {
                   h('tr', {}, h('td', {}, h('strong', {}, 'Summe')), h('td', {}), h('td', {}), h('td', {}), h('td', {}, h('strong', {}, `${hours(total)} Std`)), h('td', {}, km ? `Privatauto: ${num(km)} km` : ''), h('td', {}))))
             : h('p', { class: 'hint' }, 'Für diese Woche gibt es noch keine Zettel. Mit „Wochenzettel erstellen“ werden sie aus den Balken der Wochenansicht gemacht.'),
           h('div', { class: 'actions', style: 'margin-top:12px' },
-            locked ? null : h('button', { class: sorted.length ? '' : 'primary', onclick: () => create(false) }, 'Wochenzettel erstellen'),
-            locked || !sorted.length ? null : h('button', { onclick: () => create(true) }, 'Neu aus den Balken erstellen'),
+            locked ? null : h('button', { class: sorted.length ? '' : 'primary', onclick: () => create(false) }, sorted.length ? 'Fehlende Tage aus den Balken ergänzen' : 'Wochenzettel erstellen'),
+            locked || !sorted.length ? null : h('button', { onclick: () => create(true) }, 'Alle Zettel neu aus den Balken machen'),
+            sorted.length ? h('button', { class: 'primary', onclick: () => openPdf(`/week-sheets/preview?user_id=${uid}&week_start=${ws}`).catch((ex) => { err.textContent = ex.message; }) }, 'Vorschau ansehen') : null,
             h('button', { onclick: () => { location.hash = `#/woche/${uid}/${ws}`; } }, 'Wochenansicht öffnen'),
-            locked || !sorted.length ? null : h('button', { class: 'primary', onclick: async () => {
+            locked || !sorted.length ? null : h('button', { onclick: async () => {
               if (!confirm(`Die Woche geht jetzt an ${user.name}. Alle Tageszettel dieser Woche werden mitgeschickt.\n\nPrüfe vorher bitte, ob alle Tage stimmen.`)) return;
               try { await api('/week-sheets', { method: 'POST', body: { user_id: uid, week_start: ws } }); await showWeek('An den Mitarbeiter geschickt.'); }
               catch (ex) { err.textContent = ex.message; }
             } }, weekSheet ? 'Neu an den Mitarbeiter schicken' : 'An den Mitarbeiter schicken'),
             weekSheet ? h('button', { onclick: () => openPdf(`/week-sheets/${weekSheet.id}/pdf`).catch((ex) => { err.textContent = ex.message; }) }, 'PDF ansehen') : null),
-          sorted.length ? h('p', { class: 'hint' }, 'Der Zettel wird beim Erstellen aus den Balken gemacht (Beginn 7:00, Ende am letzten Balken, Pause nach der Regel). Danach ist er unabhängig von den Balken.') : null),
+          sorted.length ? h('p', { class: 'hint' }, 'Der Zettel wird beim Erstellen aus den Balken gemacht (Beginn 7:00, Ende am letzten Balken, Pause nach der Regel). Danach ist er unabhängig von den Balken. „Fehlende Tage ergänzen“ lässt vorhandene Zettel in Ruhe. „Alle neu machen“ ersetzt sie und löscht deine Änderungen. „Vorschau ansehen“ zeigt den Zettel so, wie der Mitarbeiter ihn bekommt.') : null),
       );
     } catch (e) { err.textContent = e.message; weekBox.replaceChildren(); }
   };

@@ -94,6 +94,8 @@ export function renderWeekPdf(w) {
   doc.font('Helvetica').fontSize(10);
   if (w.status === 'confirmed') {
     doc.text(`Dieser Zettel wurde vom Mitarbeiter geprüft und bestätigt am ${fmtStamp(w.confirmed_at)} Uhr.`);
+  } else if (w.status === 'preview') {
+    doc.text('VORSCHAU. Noch nicht an den Mitarbeiter geschickt.');
   } else {
     doc.text('Zur Prüfung durch den Mitarbeiter. Noch nicht bestätigt.');
   }
@@ -165,6 +167,18 @@ export function registerWeekSheetRoutes(app, { db, requireUser, requireAdmin }) 
     ).run(user.id, ws, JSON.stringify(snap), Date.now());
     const row = db.prepare('SELECT id FROM week_sheets WHERE user_id = ? AND week_start = ?').get(user.id, ws);
     return out(load(row.id));
+  });
+
+  // Chef: Vorschau des Wochenzettels (PDF) mit dem aktuellen Stand der Tageszettel, bevor die Woche geschickt wird.
+  app.get('/api/week-sheets/preview', { preHandler: requireAdmin }, async (req, reply) => {
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(req.query.user_id));
+    if (!user || !DATE_RE.test(String(req.query.week_start ?? ''))) return reply.code(400).send({ error: 'Mitarbeiter oder Woche ungültig' });
+    const snap = buildSnapshot(db, user, mondayOfDate(String(req.query.week_start)));
+    if (!snap.days.length) return reply.code(400).send({ error: 'In dieser Woche gibt es noch keinen Zettel' });
+    const pdf = await renderWeekPdf({ status: 'preview', confirmed_at: null, snapshot: snap });
+    reply.header('Content-Type', 'application/pdf');
+    reply.header('Content-Disposition', 'inline; filename="vorschau-wochenzettel.pdf"');
+    return reply.send(pdf);
   });
 
   // Chef: alle (optional user_id), Mitarbeiter: nur eigene. Nach Wochenbeginn (Montag) gefiltert.

@@ -39,6 +39,9 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   ok(true, 'Zettel-Fenster geht auf'); await page.mouse.click(5, 5); await page.waitForTimeout(200);
   ok(!(await page.isVisible('dialog[open]')), 'Klick neben das Fenster schließt es');
   ok(await page.isVisible('text=In diesem Monat gibt es noch keine bestätigten Wochen'), 'Monatszettel ohne bestätigte Woche');
+  const [pv] = await Promise.all([page.waitForResponse((r) => r.url().includes('/week-sheets/preview')), page.click('button:has-text("Vorschau ansehen")')]);
+  ok(pv.status() === 200 && (pv.headers()['content-type'] || '').includes('pdf'), 'Vorschau liefert ein PDF');
+  await page.keyboard.press('Escape');
   page.on('dialog', (dlg) => dlg.accept());
   await page.click('button:has-text("An den Mitarbeiter schicken")'); await page.waitForSelector('text=Wartet auf die Bestätigung');
   ok(true, 'Woche an den Mitarbeiter geschickt');
