@@ -781,3 +781,26 @@ test('Bestätigte Woche eines Mitarbeiters: gesperrt, Chef kann sie wieder öffn
   const cw = Number(db2.prepare("INSERT INTO week_sheets (user_id, week_start, status, snapshot, sent_at) VALUES (?, '2026-11-09', 'sent', '{}', 1)").run(a.id).lastInsertRowid);
   assert.equal((await app2.inject({ method: 'POST', url: `/api/week-sheets/${cw}/confirm`, headers: auth(at), payload: { agree: true } })).statusCode, 400);
 });
+
+test('Bestätigte Woche: Zettel (Lohn) bleibt fest, Balken für den Kunden kann der Chef weiter ändern', async () => {
+  const db2 = openDb(':memory:');
+  const a = createUser(db2, { name: 'Chef', role: 'admin' });
+  const m = createUser(db2, { name: 'Misha' });
+  const app2 = await buildApp({ db: db2 });
+  const at = (await app2.inject({ method: 'POST', url: '/api/login', payload: { code: a.code } })).json().token;
+  const auth = { authorization: `Bearer ${at}` };
+  const cust = Number(db2.prepare("INSERT INTO customers (name, hourly_rate) VALUES ('K', 50)").run().lastInsertRowid);
+  const site = Number(db2.prepare("INSERT INTO sites (customer_id, name, address, color) VALUES (?, 'Bau', 'x', '#fff')").run(cust).lastInsertRowid);
+  const t0 = Date.parse('2026-11-18T06:00:00Z');
+  const day = Number(db2.prepare('INSERT INTO days (user_id, client_id, started_at, ended_at) VALUES (?, ?, ?, ?)').run(m.id, 'dc-0000002', t0, t0 + 9 * 3600000).lastInsertRowid);
+  const seg = Number(db2.prepare("INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at, created_at) VALUES (?, 'sc-0000009', ?, 'work', ?, ?, 1)").run(day, site, t0, t0 + 8 * 3600000).lastInsertRowid);
+  const data = JSON.stringify({ start: t0, end: t0 + 8 * 3600000, pause_min: 0, lines: [{ kind: 'work', from: t0, to: t0 + 8 * 3600000, site_id: site }] });
+  db2.prepare("INSERT INTO sheets (user_id, date, submitted_at, data) VALUES (?, '2026-11-18', 1, ?)").run(m.id, data);
+  db2.prepare("INSERT INTO week_sheets (user_id, week_start, status, snapshot, sent_at, confirmed_at) VALUES (?, '2026-11-16', 'confirmed', '{}', 1, 2)").run(m.id);
+  const patch = (payload) => app2.inject({ method: 'PATCH', url: `/api/segments/${seg}`, headers: auth, payload });
+  assert.equal((await patch({ billing: 'free' })).statusCode, 200);
+  assert.equal((await patch({ ended_at: t0 + 5 * 3600000 })).statusCode, 200);
+  const sh = JSON.parse(db2.prepare("SELECT data FROM sheets WHERE date = '2026-11-18'").get().data);
+  assert.equal(sh.end, t0 + 8 * 3600000); // Lohn-Zettel unverändert
+  assert.equal(db2.prepare('SELECT ended_at FROM segments WHERE id = ?').get(seg).ended_at, t0 + 5 * 3600000);
+});
