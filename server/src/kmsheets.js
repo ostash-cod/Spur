@@ -29,13 +29,16 @@ function siteInfo(db, id, settings, cache) {
   return info;
 }
 
-async function leg(db, from, to, fetchFn) {
-  if (from === to) return 0;
-  const hit = db.prepare('SELECT km FROM route_cache WHERE origin = ? AND dest = ?').get(from, to);
-  if (hit) return hit.km;
+export async function legFull(db, from, to, fetchFn = fetch) {
+  if (from === to) return { km: 0, minutes: 0 };
+  const hit = db.prepare('SELECT km, minutes FROM route_cache WHERE origin = ? AND dest = ?').get(from, to);
+  if (hit) return hit;
   const r = await routeBetween(db, from, to, fetchFn);
   db.prepare('INSERT OR REPLACE INTO route_cache (origin, dest, km, minutes) VALUES (?, ?, ?, ?)').run(from, to, r.km, r.minutes);
-  return r.km;
+  return r;
+}
+async function leg(db, from, to, fetchFn) {
+  return (await legFull(db, from, to, fetchFn)).km;
 }
 
 /** Rechnet den Kilometerzettel eines Monats. Wirft Fehler mit deutschem Text. */

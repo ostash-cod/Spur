@@ -155,3 +155,26 @@ test('Besichtigung: Zeit sichtbar, aber 0 € (free); bei Abrechnung (bill) wie 
   const m2 = buildReportModel({ ...base, segments: [normal, { ...besicht, free: false }] });
   assert.equal(m2.rows.find((r) => r.persons.length).persons[0].betrag, 110);
 });
+
+test('Route: Anfahrt mitberechnen (Fahrzeit mal Stundensatz, Kilometer mal 0,50)', async () => {
+  const { db, app, worker, bossToken } = await setup();
+  const cust = db.prepare("INSERT INTO customers (name, address, hourly_rate) VALUES ('Stefan Feldafing', 'Hauptstraße 1, 82340 Feldafing', 60)").run();
+  const site = db.prepare("INSERT INTO sites (customer_id, name, color) VALUES (?, 'Hauptstraße 1', '#ff0000')").run(Number(cust.lastInsertRowid));
+  const day = db.prepare('INSERT INTO days (user_id, client_id, started_at, ended_at) VALUES (?, ?, ?, ?)').run(worker.id, 'client-day-9', T('2026-05-26', '07:00'), T('2026-05-26', '16:00'));
+  db.prepare("INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at) VALUES (?, 'client-seg-9', ?, 'work', ?, ?)").run(
+    Number(day.lastInsertRowid), Number(site.lastInsertRowid), T('2026-05-26', '07:00'), T('2026-05-26', '16:00'),
+  );
+  const payload = { customer_id: Number(cust.lastInsertRowid), type: 'range', from: '2026-05-26', to: '2026-05-31', options: { travel: true } };
+  const post = () => app.inject({ method: 'POST', url: '/api/reports/customer', payload, headers: { authorization: `Bearer ${bossToken}` } });
+  assert.match((await post()).json().error, /Anfahrt/); // ohne Google-Schlüssel
+  db.prepare("INSERT OR REPLACE INTO secrets (name, value) VALUES ('google_maps_key', ?)").run('K'.repeat(39));
+  const real = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ routes: [{ distanceMeters: 21000, duration: '1200s' }] }) }); // 21 km, 20 Minuten einfach
+    const r = await post();
+    assert.equal(r.statusCode, 200);
+    assert.equal(r.rawPayload.subarray(0, 5).toString(), '%PDF-');
+    const rows = db.prepare('SELECT km, minutes FROM route_cache').all();
+    assert.equal(rows[0].km, 21); assert.equal(rows[0].minutes, 20);
+  } finally { globalThis.fetch = real; }
+});

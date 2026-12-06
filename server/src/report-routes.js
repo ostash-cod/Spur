@@ -1,5 +1,8 @@
 import { getSettings } from './db.js';
+import { legFull } from './kmsheets.js';
 import { buildReportModel, isDateKey, daysBetween, loadCustomerSegments, renderReportPdf, reportFileName } from './report.js';
+
+const KM_RATE = 0.5;
 
 export function registerReportRoutes(app, { db, requireAdmin }) {
   // Kundenbericht als PDF. Body: { customer_id, type: 'week'|'month'|'range', from, to, options, download }
@@ -47,6 +50,23 @@ export function registerReportRoutes(app, { db, requireAdmin }) {
       to: b.to,
       options,
     });
+    // Anfahrt: pro Arbeitstag eine Fahrt Firma → Kunde → Firma. Fahrzeit nach Google (zum Stundensatz), Kilometer mit 0,50 € pro km.
+    if (options.travel) {
+      if (!address) return reply.code(400).send({ error: 'Für die Anfahrt fehlt die Adresse des Kunden oder seiner Baustelle. Bitte bei „Kunden und Projekte“ eintragen.' });
+      if (rate == null) return reply.code(400).send({ error: 'Für die Anfahrt braucht der Kunde einen Stundensatz.' });
+      const origin = company.address || 'Keltenstraße 31, 82343 Pöcking';
+      let one;
+      try { one = await legFull(db, origin, address); } catch (e) { return reply.code(400).send({ error: `Anfahrt: ${e.message}` }); }
+      const minutes = one.minutes * 2;
+      const km = Math.round(one.km * 2 * 10) / 10;
+      const days = model.rows.filter((r) => r.persons.length).map((r) => ({
+        label: r.label, weekday: r.weekday, minutes, km,
+        timeAmount: Math.round((minutes / 60) * rate * 100) / 100,
+        kmAmount: Math.round(km * KM_RATE * 100) / 100,
+      }));
+      const sum = (k) => Math.round(days.reduce((a, d) => a + d[k], 0) * 100) / 100;
+      model.travel = { origin, destination: address, kmRate: KM_RATE, days, totals: { minutes: sum('minutes'), km: sum('km'), timeAmount: sum('timeAmount'), kmAmount: sum('kmAmount') } };
+    }
     const pdf = await renderReportPdf(model);
     const name = reportFileName(model, type, b.from, b.to);
     reply.header('Content-Type', 'application/pdf');

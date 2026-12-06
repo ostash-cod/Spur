@@ -266,7 +266,7 @@ async function berichte(main) {
     ['names', 'Namen'], ['times', 'Von und Bis'], ['pause', 'Pause'], ['brutto', 'Brutto'], ['netto', 'Netto'],
     ['rate', 'Satz (in der Tabelle)'], ['amount', 'Betrag'], ['note', 'Notiz'],
   ];
-  const DEFAULTS = { cols: { names: true, times: true, pause: true, brutto: true, netto: true, rate: false, amount: true, note: true }, rate_head: true, totals: true, zero_days: false, weekend_color: true, round_minutes: 5 };
+  const DEFAULTS = { cols: { names: true, times: true, pause: true, brutto: true, netto: true, rate: false, amount: true, note: true }, rate_head: true, totals: true, zero_days: false, weekend_color: true, travel: false, round_minutes: 5 };
 
   // Der Kunde ist beim Öffnen leer: so fällt sofort auf, wenn noch keiner (oder der falsche) gewählt ist.
   const customerSel = h('select', { id: 'rb-kunde' }, h('option', { value: '' }, '– Bitte Kunde wählen –'), customers.map((c) => h('option', { value: c.id }, c.name)));
@@ -288,6 +288,7 @@ async function berichte(main) {
     checkBox('totals', 'Gesamtsumme', DEFAULTS.totals),
     checkBox('zero_days', 'Tage ohne Arbeit zeigen', DEFAULTS.zero_days),
     checkBox('weekend_color', 'Wochenende farbig', DEFAULTS.weekend_color),
+    checkBox('travel', 'Anfahrten mitberechnen (Fahrzeit und Kilometer, hin und zurück)', DEFAULTS.travel),
   ];
 
   const periodBox = h('div', { class: 'row' });
@@ -347,11 +348,12 @@ async function berichte(main) {
     totals: checks.totals.checked,
     zero_days: checks.zero_days.checked,
     weekend_color: checks.weekend_color.checked,
+    travel: checks.travel.checked,
     round_minutes: Number(roundSel.value),
   });
   const applyOptions = (o) => {
     for (const [k] of COLS) checks[`col-${k}`].checked = !!o.cols?.[k];
-    for (const k of ['rate_head', 'totals', 'zero_days', 'weekend_color']) checks[k].checked = !!o[k];
+    for (const k of ['rate_head', 'totals', 'zero_days', 'weekend_color', 'travel']) checks[k].checked = !!o[k];
     roundSel.value = String(o.round_minutes ?? DEFAULTS.round_minutes);
   };
   // Einstellungen pro Kunde als Vorlage (in diesem Browser gespeichert)
