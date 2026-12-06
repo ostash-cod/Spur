@@ -50,7 +50,9 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   await fetch(base + `/api/segments/${days[0].segments[0].id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${boss}` } });
   await page.reload(); await page.waitForSelector('button:has-text("Tag vom Kollegen übernehmen")');
   await page.click('button:has-text("Tag vom Kollegen übernehmen")');
-  await page.selectOption('dialog select >> nth=1', date); await page.waitForSelector('dialog input[type=checkbox]');
+  await page.selectOption('dialog select >> nth=0', { label: 'Mykhaylo Yatsyshin' }); await page.selectOption('dialog select >> nth=2', date); await page.waitForSelector('dialog input[type=checkbox]');
+  ok(await page.isVisible('text=Bei Serhii Sokolik ist der Tag leer'), 'Hinweis: Ziel ist leer');
+  page.on('dialog', (dlg) => dlg.accept());
   await page.click('dialog button:text-is("Übernehmen")'); await page.waitForTimeout(800);
   days = await (await fetch(base + `/api/days?user_id=${w2.user.id}&from=${Date.now() - 86400000 * 8}&to=${Date.now() + 86400000}`, { headers: { Authorization: `Bearer ${boss}` } })).json();
   ok(days.some((x) => x.segments.some((sg) => sg.ended_at && !sg.deleted_at)), 'Tag vom Kollegen übernommen');

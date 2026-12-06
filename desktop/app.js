@@ -1815,44 +1815,67 @@ function newBlockDialog(user, day, startMin, sites, done, pre) {
 }
 
 // Wenn bei einem Mitarbeiter das Handy ausfiel: die Balken eines Kollegen vom selben Tag übernehmen. Der Mitarbeiter bestätigt später die Woche.
+// Es wird nur hinzugefügt, nie gelöscht. Überlappende Balken werden nicht angelegt.
 function takeDayDialog(user, users, dates, sites, done) {
   const siteById = new Map(sites.map((x) => [x.id, x]));
-  const others = users.filter((u) => u.id !== user.id);
+  const order = [...users].sort((a, b) => (a.role === 'admin') - (b.role === 'admin') || a.name.localeCompare(b.name));
+  if (order.length < 2) { openDialog(h('h2', {}, 'Tag übernehmen'), h('p', {}, 'Es gibt keinen anderen Mitarbeiter.'), h('div', { class: 'actions' }, h('button', { onclick: () => $('dialog').close() }, 'Schließen'))); return; }
   const err = h('p', { class: 'error' });
-  if (!others.length) { openDialog(h('h2', {}, 'Tag vom Kollegen übernehmen'), h('p', {}, 'Es gibt keinen anderen Mitarbeiter.'), h('div', { class: 'actions' }, h('button', { onclick: () => $('dialog').close() }, 'Schließen'))); return; }
-  const who = h('select', {}, others.map((u) => h('option', { value: u.id }, u.name)));
+  const opts = (sel) => order.map((u) => h('option', { value: u.id, selected: u.id === sel }, u.name));
+  const first = order.find((u) => u.id !== user.id);
+  const from = h('select', {}, opts(first.id));
+  const to = h('select', {}, opts(user.id));
   const dayS = h('select', {}, dates.map((d) => h('option', { value: toDateStr(d) }, `${WEEKDAYS[(d.getDay() + 6) % 7]} ${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.`)));
+  const swap = h('button', { type: 'button', title: 'Von und Nach tauschen', onclick: () => { const t = from.value; from.value = to.value; to.value = t; load(); } }, '⇄');
   const list = h('div', {});
+  const sum = h('p', { style: 'font-weight:600' });
+  const okBtn = h('button', { class: 'primary' }, 'Übernehmen');
   let items = [];
+  let targetN = 0;
+  const nameOf = (id) => order.find((u) => u.id === Number(id))?.name ?? '';
+  const getSegs = async (uid) => {
+    const [y, m, dd] = dayS.value.split('-').map(Number);
+    const f = new Date(y, m - 1, dd).getTime();
+    const days = await api(`/days?user_id=${uid}&from=${f}&to=${f + 86400000}`);
+    return days.flatMap((d) => (d.segments ?? []).filter((x) => !x.deleted_at && x.ended_at && ['work', 'break', 'private'].includes(x.kind)));
+  };
+  const refresh = () => {
+    const pick = items.filter((i) => i.cb.checked).length;
+    okBtn.disabled = !pick || from.value === to.value;
+    const dayTxt = dayS.selectedOptions[0].textContent;
+    sum.textContent = from.value === to.value ? 'Von und Nach sind gleich. Bitte zwei verschiedene Personen wählen.'
+      : !items.length ? `${nameOf(from.value)} hat am ${dayTxt} nichts aufgezeichnet.`
+      : `${pick} Balken von ${nameOf(from.value)} werden zu ${nameOf(to.value)} am ${dayTxt} kopiert. ${targetN ? `Bei ${nameOf(to.value)} sind an diesem Tag schon ${targetN} Balken. Die neuen kommen dazu, nichts wird gelöscht.` : `Bei ${nameOf(to.value)} ist der Tag leer.`}`;
+  };
   const load = async () => {
     err.textContent = '';
-    const [y, m, dd] = dayS.value.split('-').map(Number);
-    const from = new Date(y, m - 1, dd).getTime();
     try {
-      const days = await api(`/days?user_id=${who.value}&from=${from}&to=${from + 86400000}`);
-      items = days.flatMap((d) => (d.segments ?? []).filter((x) => !x.deleted_at && x.ended_at && ['work', 'break'].includes(x.kind)).map((x) => ({ x, cb: h('input', { type: 'checkbox', checked: true }) })));
+      const [src, tgt] = await Promise.all([getSegs(from.value), getSegs(to.value)]);
+      targetN = tgt.length;
+      items = src.map((x) => ({ x, cb: h('input', { type: 'checkbox', checked: true, onchange: refresh }) }));
       list.replaceChildren(items.length
-        ? h('table', {}, h('tbody', {}, ...items.map(({ x, cb }) => h('tr', {}, h('td', {}, cb), h('td', {}, `${fmtTime(x.started_at)} bis ${fmtTime(x.ended_at)}`), h('td', {}, x.kind === 'break' ? 'Pause' : siteById.get(x.site_id)?.name ?? 'Baustelle')))))
-        : h('p', { class: 'hint' }, 'An diesem Tag hat der Kollege nichts aufgezeichnet.'));
+        ? h('table', {}, h('tbody', {}, ...items.map(({ x, cb }) => h('tr', {}, h('td', {}, cb), h('td', {}, `${fmtTime(x.started_at)} bis ${fmtTime(x.ended_at)}`), h('td', {}, x.kind === 'break' ? 'Pause' : x.kind === 'private' ? 'Privat' : siteById.get(x.site_id)?.name ?? 'Baustelle')))))
+        : null);
+      refresh();
     } catch (ex) { err.textContent = ex.message; }
   };
-  who.onchange = load; dayS.onchange = load;
+  from.onchange = load; to.onchange = load; dayS.onchange = load;
   const dlg = openDialog(
-    h('h2', {}, `${user.name} bekommt den Tag`),
-    h('p', { class: 'hint' }, 'Die Balken werden bei ' + user.name + ' mit denselben Zeiten angelegt. Prüfe danach, ob es wirklich so war. Der Mitarbeiter bestätigt die Woche.'),
-    h('p', {}, 'von ', who, ' am Tag ', dayS), list, err,
+    h('h2', {}, 'Tag übernehmen'),
+    h('p', { class: 'hint' }, 'Die Balken werden mit denselben Zeiten angelegt. Prüfe danach, ob es wirklich so war. Der Mitarbeiter bestätigt die Woche.'),
+    h('p', {}, 'Von ', from, ' ', swap, ' nach ', to, ' am Tag ', dayS), list, sum, err,
     h('div', { class: 'actions' },
-      h('button', { class: 'primary', onclick: async () => {
+      Object.assign(okBtn, { onclick: async () => {
         const pick = items.filter((i) => i.cb.checked).map((i) => i.x);
-        if (!pick.length) { err.textContent = 'Bitte mindestens einen Balken auswählen'; return; }
+        if (!confirm(`${pick.length} Balken von ${nameOf(from.value)} zu ${nameOf(to.value)} kopieren?`)) return;
         let made = 0; const failed = [];
         for (const x of pick) {
-          try { await api('/segments', { method: 'POST', body: { user_id: user.id, kind: x.kind, site_id: x.kind === 'work' ? x.site_id : null, started_at: x.started_at, ended_at: x.ended_at } }); made++; }
+          try { await api('/segments', { method: 'POST', body: { user_id: Number(to.value), kind: x.kind, site_id: x.kind === 'work' ? x.site_id : null, started_at: x.started_at, ended_at: x.ended_at } }); made++; }
           catch (ex) { failed.push(`${fmtTime(x.started_at)}: ${ex.message}`); }
         }
         if (failed.length) { err.textContent = `${made} angelegt. Nicht möglich: ${failed.join('; ')}`; if (made) done(); return; }
         dlg.close(); done();
-      } }, 'Übernehmen'),
+      } }),
       h('button', { onclick: () => dlg.close() }, 'Abbrechen')));
   load();
 }
