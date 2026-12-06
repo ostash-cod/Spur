@@ -2072,10 +2072,10 @@ function fileViewer(blob, title) {
   dlg.showModal();
 }
 
-async function openPdf(path) {
+async function openPdf(path, title = 'Wochenzettel') {
   const res = await fetch(`/api${path}`, { headers: { Authorization: `Bearer ${token}` } });
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'PDF nicht ladbar');
-  fileViewer(await res.blob(), 'Wochenzettel');
+  fileViewer(await res.blob(), title);
 }
 
 async function tagesansicht(main, userId, dateStr) {
@@ -3180,7 +3180,7 @@ async function lohn(main) {
           h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => {
             kmErr.textContent = '';
             let list; try { list = parkList(); } catch (ex) { kmErr.textContent = ex.message; return; }
-            openPdf(`/km-sheets/preview?user_id=${uid}&month=${monthIn.value}&park=${encodeURIComponent(JSON.stringify(list))}`).catch((ex) => { kmErr.textContent = ex.message; });
+            openPdf(`/km-sheets/preview?user_id=${uid}&month=${monthIn.value}&park=${encodeURIComponent(JSON.stringify(list))}`, 'Kilometerzettel').catch((ex) => { kmErr.textContent = ex.message; });
           } }, 'Kilometerzettel ansehen (PDF)'))));
       }
     } catch (e) { err.textContent = e.message; monthBox.replaceChildren(); }

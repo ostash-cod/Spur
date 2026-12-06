@@ -88,9 +88,9 @@ export function renderKmPdf(m, { preview = true } = {}) {
   doc.text('Fliesen, Trockenbau, Renovierungen', L, 53, { lineBreak: false });
   doc.text(m.user_name, L, 40, { width: W, align: 'right', lineBreak: false });
   doc.fontSize(14).text(`Kilometergeld ${MONTHS[mo - 1]} ${y0}`, L, 92, { width: W, align: 'center' });
-  doc.font('Helvetica').fontSize(8.5).text(`Start und Ziel: ${m.start} · ${String(m.rate).replace('.', ',')} € pro Kilometer (Privatauto)`, L, 112, { width: W, align: 'center' });
+  doc.font('Helvetica').fontSize(8.5).text(`Start und Ziel: ${m.start} · ${m.rate.toFixed(2).replace('.', ',')} € pro Kilometer (Privatauto)`, L, 112, { width: W, align: 'center' });
   const cols = [78, 150, 130, 77, 80];
-  const heads = ['Datum', 'Baustelle / Einsatzort', '2. Station', 'km hin und zurück', 'Betrag'];
+  const heads = ['Datum', 'Baustelle / Einsatzort', '2. Station', 'km hin/zurück', 'Betrag'];
   let y = 140;
   const rowH = 17;
   const cell = (cells, yy, h0, { fill, bold, color } = {}) => {
@@ -103,24 +103,35 @@ export function renderKmPdf(m, { preview = true } = {}) {
       x += cols[i];
     });
   };
+  // Summenzeile: Beschriftung über die ersten drei Spalten, dann km und Betrag
+  const total = (label, kmVal, amt, h0 = rowH) => {
+    const w3 = cols[0] + cols[1] + cols[2];
+    doc.rect(L, y, W, h0).fill(GREEN);
+    doc.lineWidth(0.5).strokeColor('#000000').rect(L, y, w3, h0).stroke().rect(L + w3, y, cols[3], h0).stroke().rect(L + w3 + cols[3], y, cols[4], h0).stroke();
+    doc.fillColor('#000000').font('Helvetica-Bold').fontSize(8.5);
+    doc.text(label, L + 4, y + (h0 - 8.5) / 2 + 0.5, { width: w3 - 8, lineBreak: false });
+    doc.text(kmVal, L + w3 + 4, y + (h0 - 8.5) / 2 + 0.5, { width: cols[3] - 8, align: 'right', lineBreak: false });
+    doc.text(amt, L + w3 + cols[3] + 4, y + (h0 - 8.5) / 2 + 0.5, { width: cols[4] - 8, align: 'right', lineBreak: false });
+    y += h0;
+  };
   const ensure = () => { if (y > 740) { doc.addPage(); y = 50; } };
   cell(heads, y, 22, { fill: BLUE, bold: true, color: '#FFFFFF' });
   y += 22;
   for (const r of m.rows) { ensure(); cell([`${wdOf(r.date)} ${deDate(r.date)}`, r.place, r.place2, kmTxt(r.km), eur(r.amount)], y, rowH); y += rowH; }
   ensure();
-  cell(['Kilometergeld', '', '', kmTxt(m.total_km), eur(m.km_amount)], y, rowH, { fill: GREEN, bold: true });
-  y += rowH + 14;
+  total('Kilometergeld', kmTxt(m.total_km), eur(m.km_amount));
+  y += 14;
   if (m.parking.length) {
     ensure();
     cell(['Datum', 'Parkgebühren', '', '', 'Betrag'], y, 20, { fill: BLUE, bold: true, color: '#FFFFFF' });
     y += 20;
     for (const p of m.parking) { ensure(); cell([`${wdOf(p.date)} ${deDate(p.date)}`, p.text, '', '', eur(p.amount)], y, rowH); y += rowH; }
-    cell(['Parkgebühren', '', '', '', eur(m.park_amount)], y, rowH, { fill: GREEN, bold: true });
-    y += rowH + 14;
+    total('Parkgebühren', '', eur(m.park_amount));
+    y += 14;
   }
   ensure();
-  cell(['Auszahlung gesamt', '', '', '', eur(m.total)], y, 20, { fill: GREEN, bold: true });
-  y += 20 + 30;
+  total('Auszahlung gesamt', '', eur(m.total), 20);
+  y += 30;
   if (y > 690) { doc.addPage(); y = 50; }
   doc.font('Helvetica').fontSize(9).fillColor('#000000').text(`Pöcking, den ${new Date().toLocaleDateString('de-DE', { timeZone: TZ })}`, L, y, { lineBreak: false });
   y += 70;
