@@ -93,3 +93,44 @@ test('Wochenzettel: schicken, bestätigen, sperren, PDF, Rechte', async () => {
   assert.equal(bk.statusCode, 200);
   assert.equal(bk.rawPayload.subarray(0, 15).toString(), 'SQLite format 3');
 });
+
+test('Wochenzettel: Chef trägt Tag nach und löscht Tag, nur in unbestätigter Woche', async () => {
+  const db = openDb(':memory:');
+  const a = createUser(db, { name: 'Chef', role: 'admin' });
+  const w = createUser(db, { name: 'Mitarbeiter' });
+  const app = await buildApp({ db });
+  const tok = async (c) => (await app.inject({ method: 'POST', url: '/api/login', payload: { code: c } })).json().token;
+  const [at, wt] = [await tok(a.code), await tok(w.code)];
+  const call = (m, u, t, p) => app.inject({ method: m, url: u, headers: { authorization: `Bearer ${t}` }, payload: p });
+  const site = Number(db.prepare("INSERT INTO sites (name, color, kind) VALUES ('Lilienstraße', '#E91E63', 'baustelle')").run().lastInsertRowid);
+  const t0 = Date.UTC(2026, 10, 9, 6, 0);
+  const day = (date, off) => ({ user_id: w.id, date, start: t0 + off, end: t0 + off + 9 * 3600000, pause_min: 45, lines: [{ kind: 'work', site_id: site, from: t0 + off, to: t0 + off + 9 * 3600000 }] });
+  // Mitarbeiter darf das nicht
+  assert.equal((await call('POST', '/api/sheets/add-day', wt, day('2026-11-09', 0))).statusCode, 403);
+  assert.equal((await call('POST', '/api/sheets/add-day', at, day('2026-11-09', 0))).statusCode, 201);
+  assert.equal((await call('POST', '/api/sheets/add-day', at, day('2026-11-09', 0))).statusCode, 409, 'schon vorhanden');
+  assert.equal((await call('POST', '/api/sheets/add-day', at, day('2026-11-10', 86400000))).statusCode, 201);
+  const list = (await call('GET', `/api/sheets?from=2026-11-09&to=2026-11-15&user_id=${w.id}`, at)).json();
+  assert.equal(list.length, 2);
+  assert.equal(list[0].by_boss, true);
+  // Chef korrigiert: Markierung bleibt
+  assert.equal((await call('PUT', `/api/sheets/${list[0].id}`, at, { ...list[0], pause_min: 30 })).statusCode, 200);
+  assert.equal((await call('GET', `/api/sheets?from=2026-11-09&to=2026-11-09`, at)).json()[0].by_boss, true);
+  // Woche schicken: Wochenzettel zeigt die Markierung
+  const sent = await call('POST', '/api/week-sheets', at, { user_id: w.id, week_start: '2026-11-09' });
+  assert.equal(sent.statusCode, 200);
+  assert.equal(sent.json().snapshot.days[0].by_boss, true);
+  // Tag löschen nimmt die geschickte Woche zurück (muss neu geschickt werden)
+  assert.equal((await call('DELETE', `/api/sheets/${list[1].id}`, wt)).statusCode, 403);
+  assert.equal((await call('DELETE', `/api/sheets/${list[1].id}`, at)).statusCode, 200);
+  assert.equal((await call('GET', `/api/week-sheets?user_id=${w.id}`, at)).json().length, 0);
+  const sent2 = await call('POST', '/api/week-sheets', at, { user_id: w.id, week_start: '2026-11-09' });
+  assert.equal(sent2.json().snapshot.days.length, 1);
+  // Bestätigt = gesperrt: nachtragen und löschen gehen nicht mehr
+  assert.equal((await call('POST', `/api/week-sheets/${sent2.json().id}/confirm`, wt, { agree: true })).statusCode, 200);
+  assert.equal((await call('POST', '/api/sheets/add-day', at, day('2026-11-11', 2 * 86400000))).statusCode, 409);
+  assert.equal((await call('DELETE', `/api/sheets/${list[0].id}`, at)).statusCode, 409);
+  // PDF enthält den Hinweis
+  const pdf = await call('GET', `/api/week-sheets/${sent2.json().id}/pdf`, at);
+  assert.equal(pdf.statusCode, 200);
+});

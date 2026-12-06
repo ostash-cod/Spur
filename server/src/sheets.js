@@ -93,6 +93,30 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     return reply.code(201).send({ ok: true });
   });
 
+  // Chef: Tag für einen Mitarbeiter nachtragen (er hat ihn nicht aufgeschrieben). Nur wo es noch keinen Zettel gibt und die Woche nicht bestätigt ist.
+  // Der Zettel ist als "vom Chef nachgetragen" markiert und geht mit dem Wochenzettel zur Bestätigung an den Mitarbeiter.
+  app.post('/api/sheets/add-day', { preHandler: requireAdmin }, async (req, reply) => {
+    const b = req.body ?? {};
+    const userId = Number(b.user_id);
+    if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(userId)) return reply.code(400).send({ error: 'Mitarbeiter ungültig' });
+    const v = validate(b);
+    if (v.error) return reply.code(400).send({ error: v.error });
+    if (db.prepare('SELECT 1 FROM sheets WHERE user_id = ? AND date = ?').get(userId, v.date)) return reply.code(409).send({ error: 'Für diesen Tag gibt es schon einen Zettel. Bitte den bearbeiten.' });
+    if (!touchWeek(db, userId, v.date)) return reply.code(409).send({ error: 'Diese Woche ist bestätigt und gesperrt' });
+    const data = JSON.stringify({ ...JSON.parse(v.data), by_boss: userId !== req.user.id });
+    db.prepare('INSERT INTO sheets (user_id, date, submitted_at, data, updated_at) VALUES (?, ?, ?, ?, ?)').run(userId, v.date, Date.now(), data, Date.now());
+    return reply.code(201).send({ ok: true });
+  });
+
+  // Chef: falschen Tag löschen. Gesperrte (bestätigte) Wochen bleiben gesperrt. Aufgezeichnete Abschnitte bleiben unberührt.
+  app.delete('/api/sheets/:id', { preHandler: requireAdmin }, async (req, reply) => {
+    const row = db.prepare('SELECT * FROM sheets WHERE id = ?').get(Number(req.params.id));
+    if (!row) return reply.code(404).send({ error: 'Zettel nicht gefunden' });
+    if (!touchWeek(db, row.user_id, row.date)) return reply.code(409).send({ error: 'Diese Woche ist bestätigt und gesperrt' });
+    db.prepare('DELETE FROM sheets WHERE id = ?').run(row.id);
+    return { ok: true };
+  });
+
   // Chef: Zettel korrigieren (bleibt gleich aufgebaut, kein Änderungsverlauf). Gesperrte Wochen bleiben gesperrt.
   app.put('/api/sheets/:id', { preHandler: requireAdmin }, async (req, reply) => {
     const row = db.prepare('SELECT * FROM sheets WHERE id = ?').get(Number(req.params.id));
@@ -104,7 +128,9 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     const around = db.prepare('SELECT id, started_at FROM days WHERE user_id = ? AND started_at >= ? AND started_at < ?')
       .all(row.user_id, Date.parse(`${row.date}T00:00:00Z`) - 86400000, Date.parse(`${row.date}T00:00:00Z`) + 2 * 86400000);
     for (const d of around) if (dateKey(d.started_at) === row.date) snapshotDay(db, d.id);
-    db.prepare('UPDATE sheets SET data = ?, updated_at = ? WHERE id = ?').run(v.data, Date.now(), row.id);
+    const byBoss = JSON.parse(row.data).by_boss === true;
+    const data = byBoss ? JSON.stringify({ ...JSON.parse(v.data), by_boss: true }) : v.data;
+    db.prepare('UPDATE sheets SET data = ?, updated_at = ? WHERE id = ?').run(data, Date.now(), row.id);
     return { ok: true };
   });
 

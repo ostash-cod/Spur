@@ -1723,6 +1723,37 @@ function sheetEditDialog(sh, siteById, done) {
   );
 }
 
+// Chef trägt einen Tag nach, den der Mitarbeiter nicht aufgeschrieben hat. Danach kann er den Zettel wie jeden anderen bearbeiten.
+function addDayDialog(user, date, sites, done) {
+  const err = h('p', { class: 'error' });
+  const timeIn = (v) => h('input', { type: 'time', step: 300, value: v, style: 'width:auto' });
+  const start = timeIn('07:00');
+  const end = timeIn('16:00');
+  const pause = h('input', { type: 'number', min: 0, max: 600, step: 5, value: 45, style: 'width:80px' });
+  const site = h('select', {}, ...sites.filter((x) => !x.archived).map((x) => h('option', { value: x.id }, x.name)));
+  const toMs = (v) => new Date(`${date}T${v}`).getTime();
+  const dlg = openDialog(
+    h('h2', {}, `Tag nachtragen · ${user.name} · ${date.split('-').reverse().join('.')}`),
+    h('p', { class: 'hint' }, 'Beginn, Ende, Pause und Baustelle. Fahrten und weitere Baustellen ergänzt du danach unter „Zettel bearbeiten“.'),
+    h('p', {}, 'Beginn ', start, ' Ende ', end, ' Pause (Min) ', pause),
+    h('p', {}, 'Baustelle ', site),
+    err,
+    h('div', { class: 'actions' },
+      h('button', { class: 'primary', onclick: async () => {
+        try {
+          if (!site.value) throw new Error('Bitte eine Baustelle wählen');
+          if (!start.value || !end.value) throw new Error('Bitte Beginn und Ende eintragen');
+          const s0 = toMs(start.value);
+          const e0 = toMs(end.value);
+          await api('/sheets/add-day', { method: 'POST', body: { user_id: user.id, date, start: s0, end: e0, pause_min: Number(pause.value) || 0, lines: [{ kind: 'work', site_id: Number(site.value), from: s0, to: e0 }] } });
+          dlg.close();
+          done();
+        } catch (ex) { err.textContent = ex.message; }
+      } }, 'Nachtragen'),
+      h('button', { onclick: () => dlg.close() }, 'Abbrechen')),
+  );
+}
+
 // --- Foto-Ansicht: großes Bild im Programm, mit Pfeilen links und rechts und Schließen-Knopf -----
 // Wichtig: Es öffnet sich KEIN neues Fenster. Das Kreuz schließt nur die Ansicht, nicht das ganze Programm.
 const photoUrls = new Map();
@@ -1937,7 +1968,10 @@ async function tagesansicht(main, userId, dateStr) {
         const label = (l) => (l.kind === 'work' ? siteById.get(l.site_id)?.name ?? 'Baustelle' : { travel: 'Fahrt', break: 'Pause', private: 'Privat' }[l.kind]);
         return h('div', { class: 'card' },
           h('h2', {}, `Zettel vom Mitarbeiter · ${fmtTime(sh.start)} bis ${fmtTime(sh.end)}`),
-          h('p', { class: 'hint' }, toDateStr(new Date(sh.submitted_at)) === sh.date ? `Abgegeben ${fmtTime(sh.submitted_at)} Uhr ` : `Nachgetragen am ${dmyShort(toDateStr(new Date(sh.submitted_at))).slice(0, 6)} um ${fmtTime(sh.submitted_at)} Uhr `, h('button', { onclick: () => sheetEditDialog(sh, siteById, () => route()) }, 'Zettel bearbeiten')),
+          h('p', { class: 'hint' }, toDateStr(new Date(sh.submitted_at)) === sh.date ? `Abgegeben ${fmtTime(sh.submitted_at)} Uhr ` : `Nachgetragen am ${dmyShort(toDateStr(new Date(sh.submitted_at))).slice(0, 6)} um ${fmtTime(sh.submitted_at)} Uhr `, h('button', { onclick: () => sheetEditDialog(sh, siteById, () => route()) }, 'Zettel bearbeiten'), ' ', h('button', { onclick: async () => {
+            if (!confirm(`Den Zettel vom ${date.split('-').reverse().join('.')} von ${user.name} löschen?\n\nDie aufgezeichneten Zeiten bleiben. Nur der Zettel wird entfernt.`)) return;
+            try { await api(`/sheets/${sh.id}`, { method: 'DELETE' }); route(); } catch (ex) { alert(ex.message); }
+          } }, 'Tag löschen'), sh.by_boss ? h('strong', {}, ' · vom Chef nachgetragen') : null),
           h('table', {}, h('tbody', {}, ...sh.lines.map((l) => h('tr', {},
             h('td', {}, `${fmtTime(l.from)} bis ${fmtTime(l.to)}`),
             h('td', {}, label(l)),
@@ -2013,6 +2047,12 @@ async function tagesansicht(main, userId, dateStr) {
           }
         },
       }, 'Zettel für diesen Tag abgeben')));
+  } else if (userId !== me.id) {
+    right.push(h('div', { class: 'card' },
+      h('h2', {}, days.length ? 'Zettel noch nicht abgegeben' : 'Kein Zettel für diesen Tag'),
+      days.length ? h('p', { class: 'hint' }, `${user.name} hat diesen Tag noch nicht abgegeben.`) : null,
+      h('p', { class: 'hint' }, 'Hat er den Tag nicht aufgeschrieben, kannst du ihn nachtragen. Er geht mit dem Wochenzettel zur Bestätigung an ihn und ist als „vom Chef nachgetragen“ markiert.'),
+      h('button', { class: 'primary', onclick: () => addDayDialog(user, date, sites, () => route()) }, 'Tag nachtragen')));
   } else if (days.length) {
     right.push(h('div', { class: 'card' },
       h('h2', {}, 'Zettel noch nicht abgegeben'),

@@ -53,7 +53,7 @@ function buildSnapshot(db, user, weekStart) {
     const s = JSON.parse(r.data);
     const paid = Math.max(0, s.end - s.start - s.pause_min * 60000);
     return {
-      date: r.date, start: s.start, end: s.end, pause_min: s.pause_min, paid_ms: paid,
+      date: r.date, start: s.start, end: s.end, pause_min: s.pause_min, paid_ms: paid, by_boss: s.by_boss === true,
       lines: s.lines.map((l) => ({ kind: l.kind, site_name: siteName(l.site_id), from: l.from, to: l.to, km: l.km ?? null, vehicle: l.vehicle ?? null })),
     };
   });
@@ -81,7 +81,7 @@ export function renderWeekPdf(w) {
   doc.font('Helvetica').fontSize(11).text(`${snap.user_name} · ${deDate(snap.week_start)} bis ${deDate(snap.week_end)}`).moveDown(0.8);
   for (const d of snap.days) {
     if (doc.y > 720) doc.addPage();
-    doc.font('Helvetica-Bold').fontSize(11).text(`${wdOf(d.date)} ${deDate(d.date)} · ${fmtTime(d.start)} bis ${fmtTime(d.end)} · Pause ${d.pause_min} Min · bezahlt ${fmtH(d.paid_ms)}`);
+    doc.font('Helvetica-Bold').fontSize(11).text(`${wdOf(d.date)} ${deDate(d.date)} · ${fmtTime(d.start)} bis ${fmtTime(d.end)} · Pause ${d.pause_min} Min · bezahlt ${fmtH(d.paid_ms)}${d.by_boss ? ' · vom Chef nachgetragen' : ''}`);
     doc.font('Helvetica').fontSize(10);
     for (const l of d.lines) {
       if (doc.y > 770) doc.addPage();
