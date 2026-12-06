@@ -1817,7 +1817,7 @@ function newBlockDialog(user, day, startMin, sites, done, pre) {
 // Wenn bei einem Mitarbeiter das Handy ausfiel: die Balken eines Kollegen vom selben Tag übernehmen. Der Mitarbeiter bestätigt später die Woche.
 function takeDayDialog(user, users, dates, sites, done) {
   const siteById = new Map(sites.map((x) => [x.id, x]));
-  const others = users.filter((u) => u.id !== user.id && u.role !== 'admin');
+  const others = users.filter((u) => u.id !== user.id);
   const err = h('p', { class: 'error' });
   if (!others.length) { openDialog(h('h2', {}, 'Tag vom Kollegen übernehmen'), h('p', {}, 'Es gibt keinen anderen Mitarbeiter.'), h('div', { class: 'actions' }, h('button', { onclick: () => $('dialog').close() }, 'Schließen'))); return; }
   const who = h('select', {}, others.map((u) => h('option', { value: u.id }, u.name)));
@@ -1838,9 +1838,9 @@ function takeDayDialog(user, users, dates, sites, done) {
   };
   who.onchange = load; dayS.onchange = load;
   const dlg = openDialog(
-    h('h2', {}, `Tag vom Kollegen übernehmen · für ${user.name}`),
+    h('h2', {}, `${user.name} bekommt den Tag`),
     h('p', { class: 'hint' }, 'Die Balken werden bei ' + user.name + ' mit denselben Zeiten angelegt. Prüfe danach, ob es wirklich so war. Der Mitarbeiter bestätigt die Woche.'),
-    h('p', {}, 'Kollege ', who, ' Tag ', dayS), list, err,
+    h('p', {}, 'von ', who, ' am Tag ', dayS), list, err,
     h('div', { class: 'actions' },
       h('button', { class: 'primary', onclick: async () => {
         const pick = items.filter((i) => i.cb.checked).map((i) => i.x);
