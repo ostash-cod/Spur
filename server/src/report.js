@@ -279,7 +279,7 @@ export function renderReportPdf(model) {
   let midH = doc.y - headTop;
   if (o.rate_head && model.rate != null) {
     setFont(false, F_TEXT);
-    doc.text(`Stundensatz: ${fmtEur(model.rate)}`, left + third * 0.9, doc.y + 2, { width: contentW - third * 1.8, align: 'center' });
+    doc.text(`Stundensatz: ${fmtEur(model.rate)} netto`, left + third * 0.9, doc.y + 2, { width: contentW - third * 1.8, align: 'center' });
     midH = doc.y - headTop;
   }
   let y = headTop + Math.max(leftH, rightH, midH) + 16;
@@ -441,9 +441,17 @@ export function renderReportPdf(model) {
     // Gesamtsumme mit Anfahrt
     const grand = Math.round((model.totals.betrag + t.totals.timeAmount + t.totals.kmAmount) * 100) / 100;
     const gw = tcols[4].w + tcols[5].w;
-    cell({ x: left, w: contentW - gw }, y, rowH, '#FFFFFF', [{ text: 'Gesamtsumme mit Anfahrt', bold: true, dy: PAD }]);
+    cell({ x: left, w: contentW - gw }, y, rowH, '#FFFFFF', [{ text: 'Gesamtsumme mit Anfahrt (netto)', bold: true, dy: PAD }]);
     cell({ x: left + contentW - gw, w: gw }, y, rowH, '#FFFFFF', [{ text: fmtEur(grand), bold: true, align: 'right', dy: PAD }]);
     y += rowH;
+  }
+
+  // --- Hinweis netto ---
+  if (o.totals || (model.travel && model.travel.days.length)) {
+    if (y + 26 > limit) { doc.addPage(); y = 36; }
+    setFont(false, 8);
+    doc.fillColor('#444444').text('Alle Beträge netto, zuzüglich gesetzlicher Umsatzsteuer.', left, y + 8, { lineBreak: false });
+    y += 22;
   }
 
   // --- Seitenzahlen ---
