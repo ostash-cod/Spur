@@ -1,6 +1,7 @@
 import { touchWeek } from './weeksheets.js';
 import { snapshotDay } from './daysync.js';
-import { dateKey } from './report.js';
+import { dateKey, clock } from './report.js';
+import { mondayOfDate, addDays } from './weeksheets.js';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const KINDS = new Set(['work', 'travel', 'break', 'private']);
 const VEHICLES = new Set(['privat', 'firma']);
@@ -91,6 +92,76 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     if (v.error) return reply.code(400).send({ error: v.error });
     db.prepare('INSERT INTO sheets (user_id, date, submitted_at, data, updated_at) VALUES (?, ?, ?, ?, ?)').run(userId, b.date, Date.now(), v.data, Date.now());
     return reply.code(201).send({ ok: true });
+  });
+
+  // Chef: Wochenzettel aus den Balken der Wochenansicht erstellen. Pro Tag gibt es einen Rahmen (= bezahlte Zeit):
+  // Beginn 07:00 (Firma/Lager oder nahe Baustelle, wenn der erste Balken bis 07:30 beginnt), Ende am letzten Balken (private Anfahrt/Heimfahrt liegen außerhalb).
+  // Danach ist der Zettel unabhängig von den Balken. Bestehende Zettel bleiben unverändert, außer replace=true (nur in unbestätigter Woche).
+  const localMs = (date, hh, mm) => {
+    const [y, m, d] = date.split('-').map(Number);
+    let t = Date.UTC(y, m - 1, d, hh, mm);
+    for (let i = 0; i < 2; i++) {
+      const [ch, cm] = clock(t).split(':').map(Number);
+      t += (hh * 60 + mm - (ch * 60 + cm)) * 60000;
+    }
+    return t;
+  };
+  function frameFromBars(userId, date) {
+    const base = Date.parse(`${date}T00:00:00Z`);
+    const days = db.prepare('SELECT id, started_at, ended_at FROM days WHERE user_id = ? AND started_at >= ? AND started_at < ? ORDER BY started_at')
+      .all(userId, base - 86400000, base + 2 * 86400000).filter((d) => dateKey(d.started_at) === date);
+    if (!days.length) return { skip: 'nichts aufgezeichnet' };
+    if (days.some((d) => d.ended_at == null)) return { skip: 'Tag nicht beendet' };
+    const segs = days.flatMap((d) => db.prepare("SELECT site_id, kind, started_at, ended_at FROM segments WHERE day_id = ? AND deleted_at IS NULL AND ended_at IS NOT NULL AND kind IN ('work','break') ORDER BY started_at").all(d.id));
+    if (!segs.length) return { skip: 'keine Arbeitsbalken' };
+    const first = segs[0].started_at;
+    const last = Math.max(...segs.map((x) => x.ended_at));
+    const seven = localMs(date, 7, 0);
+    const start = first <= seven + 30 * 60000 ? seven : round5(first);
+    const end = Math.max(round5(last), start);
+    const lines = [];
+    let cursor = start;
+    let brk = 0;
+    for (const sg of segs) {
+      const from = Math.max(sg.started_at, start);
+      const to = Math.min(sg.ended_at, end);
+      if (from - cursor >= MIN_TRAVEL_MS) lines.push({ kind: 'travel', site_id: null, from: cursor, to: from, km: null, vehicle: 'privat' });
+      if (to > from) {
+        lines.push({ kind: sg.kind, site_id: sg.site_id ?? null, from, to, km: null, vehicle: null });
+        if (sg.kind === 'break') brk += to - from;
+        cursor = Math.max(cursor, to);
+      }
+    }
+    const pause = Math.min(600, Math.round(Math.max(pauseRule(end - start), Math.floor(brk / 60000)) / 5) * 5);
+    const outLines = lines.map((l) => ({ ...l, from: round5(l.from), to: round5(l.to) })).filter((l) => l.to > l.from);
+    return { date, start, end, pause_min: pause, lines: outLines };
+  }
+  app.post('/api/sheets/from-bars', { preHandler: requireAdmin }, async (req, reply) => {
+    const b = req.body ?? {};
+    const userId = Number(b.user_id);
+    if (!DATE_RE.test(b.week_start ?? '') || !db.prepare('SELECT 1 FROM users WHERE id = ?').get(userId)) return reply.code(400).send({ error: 'Mitarbeiter oder Woche ungültig' });
+    const ws = mondayOfDate(b.week_start);
+    const wk = db.prepare('SELECT status FROM week_sheets WHERE user_id = ? AND week_start = ?').get(userId, ws);
+    if (wk?.status === 'confirmed') return reply.code(409).send({ error: 'Diese Woche ist bestätigt und gesperrt' });
+    const made = [];
+    const kept = [];
+    const skipped = [];
+    for (let i = 0; i < 7; i++) {
+      const date = addDays(ws, i);
+      const exists = db.prepare('SELECT 1 FROM sheets WHERE user_id = ? AND date = ?').get(userId, date);
+      if (exists && b.replace !== true) { kept.push(date); continue; }
+      const f = frameFromBars(userId, date);
+      if (f.skip) { if (!exists) skipped.push({ date, why: f.skip }); else kept.push(date); continue; }
+      const v = validate(f);
+      if (v.error) { skipped.push({ date, why: v.error }); continue; }
+      touchWeek(db, userId, date);
+      db.prepare(
+        `INSERT INTO sheets (user_id, date, submitted_at, data, updated_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, date) DO UPDATE SET submitted_at = excluded.submitted_at, data = excluded.data, updated_at = excluded.updated_at`,
+      ).run(userId, date, Date.now(), v.data, Date.now());
+      made.push(date);
+    }
+    return { ok: true, made, kept, skipped };
   });
 
   // Chef: Tag für einen Mitarbeiter nachtragen (er hat ihn nicht aufgeschrieben). Nur wo es noch keinen Zettel gibt und die Woche nicht bestätigt ist.

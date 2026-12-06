@@ -2803,80 +2803,130 @@ async function belege(main, siteArg) {
 // --- Lohn und Kilometer: Berichte aus den abgegebenen Zetteln --------------------------
 async function lohn(main) {
   const users = (await api('/users')).filter((u) => u.active && u.role !== 'admin');
+  const sites = await api('/sites?all=1').catch(() => []);
+  const siteById = new Map(sites.map((x) => [x.id, x]));
   const today = new Date();
-  const userSel = h('select', { id: 'lk-user' }, users.map((u) => h('option', { value: u.id }, u.name)));
-  const typeSel = h('select', { id: 'lk-typ' }, h('option', { value: 'week' }, 'Woche'), h('option', { value: 'month' }, 'Monat'), h('option', { value: 'range' }, 'Von – Bis'));
-  const dayIn = h('input', { id: 'lk-tag', type: 'date', value: ymd(today) });
+  const thisMon = mondayOf(today);
+  // Kalenderwochen: die aktuelle zuerst, dann rückwärts
+  const weeks = [...Array(26)].map((_, i) => {
+    const m = new Date(thisMon.getFullYear(), thisMon.getMonth(), thisMon.getDate() - 7 * i);
+    const e = new Date(m.getFullYear(), m.getMonth(), m.getDate() + 6);
+    return { key: toDateStr(m), mon: m, label: `KW ${isoWeek(m)} · ${pad2(m.getDate())}.${pad2(m.getMonth() + 1)}. – ${pad2(e.getDate())}.${pad2(e.getMonth() + 1)}.${e.getFullYear()}${i === 0 ? ' (diese Woche)' : ''}` };
+  });
+  const lastUser = Number(storage('get', 'spur-last-user')) || null;
+  const userSel = h('select', { id: 'lk-user' }, users.map((u) => h('option', { value: u.id, selected: u.id === lastUser }, u.name)));
+  const weekSel = h('select', { id: 'lk-kw' }, weeks.map((w) => h('option', { value: w.key }, w.label)));
   const monthIn = h('input', { id: 'lk-monat', type: 'month', value: `${today.getFullYear()}-${pad2(today.getMonth() + 1)}` });
-  const fromIn = h('input', { id: 'lk-von', type: 'date', value: ymd(new Date(today.getFullYear(), today.getMonth(), 1)) });
-  const toIn = h('input', { id: 'lk-bis', type: 'date', value: ymd(today) });
-  const rateIn = h('input', { id: 'lk-satz', type: 'text', value: '0,30', style: 'width:80px' });
-  const dayBox = h('div', {}, h('label', {}, 'Ein Tag aus der Woche'), dayIn);
-  const monthBox = h('div', {}, h('label', {}, 'Monat'), monthIn);
-  const rangeBox = h('div', {}, h('label', {}, 'Von'), fromIn, h('label', {}, 'Bis'), toIn);
-  const result = h('div', {});
+  const weekBox = h('div', {});
+  const monthBox = h('div', {});
   const err = h('p', { class: 'error' });
-  const sync = () => {
-    dayBox.style.display = typeSel.value === 'week' ? '' : 'none';
-    monthBox.style.display = typeSel.value === 'month' ? '' : 'none';
-    rangeBox.style.display = typeSel.value === 'range' ? '' : 'none';
-  };
-  typeSel.onchange = sync;
-  sync();
+  const num = (n, d = 1) => Number(n).toFixed(d).replace('.', ',');
+  const hours = (ms) => num(ms / 3600000, 2);
+  const wdName = (d) => ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][new Date(`${d}T12:00:00`).getDay()];
+  const deDay = (d) => `${wdName(d)} ${d.slice(8)}.${d.slice(5, 7)}.`;
+  const stamp = (ms) => new Date(ms).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
 
-  const query = () => {
-    const p = reportPeriod(typeSel.value, { day: dayIn.value, month: monthIn.value, from: fromIn.value, to: toIn.value });
-    return `user_id=${userSel.value}&from=${p.from}&to=${p.to}`;
-  };
-  const rate = () => rateIn.value.trim().replace(',', '.') || '0.30';
-  const deDay = (d) => d.split('-').reverse().join('.');
-  const num = (n, d = 2) => Number(n).toFixed(d).replace('.', ',');
-  const download = async (path, extra) => {
+  const showWeek = async (note) => {
     err.textContent = '';
+    const uid = Number(userSel.value);
+    const user = users.find((u) => u.id === uid);
+    if (!user) { weekBox.replaceChildren(h('p', { class: 'hint' }, 'Noch keine Mitarbeiter.')); return; }
+    storage('set', 'spur-last-user', String(uid));
+    const ws = weekSel.value;
+    const [wy, wm, wd] = ws.split('-').map(Number);
+    const we = toDateStr(new Date(wy, wm - 1, wd + 6));
     try {
-      const res = await fetch(`/api${path}?${query()}${extra}&format=xlsx`, { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Fehler beim Herunterladen');
-      const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || 'Bericht.xlsx';
-      const a = h('a', { href: URL.createObjectURL(await res.blob()), download: name });
-      document.body.append(a); a.click(); a.remove();
-    } catch (e) { err.textContent = e.message; }
-  };
-  const show = async () => {
-    err.textContent = '';
-    try {
-      const q = query();
-      const [pay, mil] = await Promise.all([api(`/reports/payroll?${q}`), api(`/reports/mileage?${q}&rate=${rate()}`)]);
-      result.replaceChildren(
+      const [sheets, wsh] = await Promise.all([
+        api(`/sheets?from=${ws}&to=${we}&user_id=${uid}`),
+        api(`/week-sheets?from=${ws}&to=${ws}&user_id=${uid}`),
+      ]);
+      const weekSheet = wsh[0] ?? null;
+      const locked = weekSheet?.status === 'confirmed';
+      const sorted = [...sheets].sort((a, b) => a.date.localeCompare(b.date));
+      const paid = (s) => Math.max(0, s.end - s.start - s.pause_min * 60000);
+      const total = sorted.reduce((a, s) => a + paid(s), 0);
+      const km = sorted.flatMap((s) => s.lines).filter((l) => l.kind === 'travel' && l.vehicle === 'privat').reduce((a, l) => a + (l.km ?? 0), 0);
+      const st = weekSheet?.status;
+      const msg = !weekSheet ? 'Noch nicht an den Mitarbeiter geschickt.'
+        : st === 'confirmed' ? `Bestätigt von ${user.name} am ${stamp(weekSheet.confirmed_at)} Uhr. Gesperrt, liegt im Archiv.`
+        : st === 'rejected' ? `${user.name} sagt: „${weekSheet.reject_note}“ Bitte prüfen, korrigieren und neu schicken.`
+        : `Geschickt am ${stamp(weekSheet.sent_at)} Uhr. Wartet auf die Bestätigung.`;
+      const create = async (replace) => {
+        if (replace && !confirm('Alle Zettel dieser Woche werden neu aus den Balken gemacht. Deine Änderungen an den Zetteln gehen dabei verloren. Weitermachen?')) return;
+        try {
+          const r = await api('/sheets/from-bars', { method: 'POST', body: { user_id: uid, week_start: ws, replace } });
+          await showWeek(`${r.made.length} Zettel erstellt${r.kept.length ? `, ${r.kept.length} schon vorhanden (nicht verändert)` : ''}${r.skipped.length ? `. Ohne Zettel: ${r.skipped.map((x) => `${deDay(x.date)} (${x.why})`).join(', ')}` : ''}.`);
+        } catch (ex) { err.textContent = ex.message; }
+      };
+      weekBox.replaceChildren(
         h('div', { class: 'card' },
-          h('h2', {}, `Lohnzettel · ${pay.user}`),
-          pay.days.length
-            ? h('table', {}, h('thead', {}, h('tr', {}, ...['Datum', 'Beginn', 'Ende', 'Pause (Min)', 'Bezahlt (Std)'].map((t) => h('th', {}, t)))),
-                h('tbody', {}, ...pay.days.map((d) => h('tr', {}, h('td', {}, deDay(d.date)), h('td', {}, fmtTime(d.start)), h('td', {}, fmtTime(d.end)), h('td', {}, String(d.pause_min)), h('td', {}, num(d.paid_hours)))),
-                  h('tr', {}, h('td', {}, h('strong', {}, 'Summe')), h('td', {}), h('td', {}), h('td', {}), h('td', {}, h('strong', {}, num(pay.total_hours))))))
-            : h('p', { class: 'hint' }, 'In diesem Zeitraum wurden keine Zettel abgegeben.'),
-          h('button', { type: 'button', onclick: () => download('/reports/payroll', '') }, 'Excel herunterladen')),
-        h('div', { class: 'card' },
-          h('h2', {}, `Kilometergeld · ${mil.user}`),
-          mil.rows.length
-            ? h('table', {}, h('thead', {}, h('tr', {}, ...['Datum', 'Von', 'Bis', 'Strecke', 'Kilometer', 'Betrag (€)'].map((t) => h('th', {}, t)))),
-                h('tbody', {}, ...mil.rows.map((r) => h('tr', {}, h('td', {}, deDay(r.date)), h('td', {}, fmtTime(r.from_time)), h('td', {}, fmtTime(r.to_time)), h('td', {}, r.route), h('td', {}, num(r.km, 1)), h('td', {}, num(r.amount)))),
-                  h('tr', {}, h('td', {}, h('strong', {}, 'Summe')), h('td', {}), h('td', {}), h('td', {}), h('td', {}, h('strong', {}, num(mil.total_km, 1))), h('td', {}, h('strong', {}, num(mil.total_amount))))))
-            : h('p', { class: 'hint' }, 'Keine Fahrten mit dem Privatauto in diesem Zeitraum.'),
-          h('button', { type: 'button', onclick: () => download('/reports/mileage', `&rate=${rate()}`) }, 'Excel herunterladen')),
+          h('h2', {}, `Wochenzettel · ${user.name}`),
+          h('p', { class: st === 'confirmed' ? 'hint ok' : st === 'rejected' ? 'hint warn' : 'hint' }, msg),
+          note ? h('p', { class: 'hint ok' }, note) : null,
+          sorted.length
+            ? h('table', {}, h('thead', {}, h('tr', {}, ...['Tag', 'Beginn', 'Ende', 'Pause', 'Bezahlt', 'Herkunft', ''].map((t) => h('th', {}, t)))),
+                h('tbody', {}, ...sorted.map((s) => h('tr', {},
+                  h('td', {}, deDay(s.date)), h('td', {}, fmtTime(s.start)), h('td', {}, fmtTime(s.end)), h('td', {}, `${s.pause_min} Min`), h('td', {}, `${hours(paid(s))} Std`),
+                  h('td', { class: 'hint' }, s.by_boss ? 'vom Chef nachgetragen' : 'Zettel'),
+                  h('td', {}, locked ? null : h('button', { onclick: () => sheetEditDialog(s, siteById, () => showWeek()) }, 'Zettel ansehen / ändern')))),
+                  h('tr', {}, h('td', {}, h('strong', {}, 'Summe')), h('td', {}), h('td', {}), h('td', {}), h('td', {}, h('strong', {}, `${hours(total)} Std`)), h('td', {}, km ? `Privatauto: ${num(km)} km` : ''), h('td', {}))))
+            : h('p', { class: 'hint' }, 'Für diese Woche gibt es noch keine Zettel. Mit „Wochenzettel erstellen“ werden sie aus den Balken der Wochenansicht gemacht.'),
+          h('div', { class: 'actions', style: 'margin-top:12px' },
+            locked ? null : h('button', { class: sorted.length ? '' : 'primary', onclick: () => create(false) }, 'Wochenzettel erstellen'),
+            locked || !sorted.length ? null : h('button', { onclick: () => create(true) }, 'Neu aus den Balken erstellen'),
+            h('button', { onclick: () => { location.hash = `#/woche/${uid}/${ws}`; } }, 'Wochenansicht öffnen'),
+            locked || !sorted.length ? null : h('button', { class: 'primary', onclick: async () => {
+              if (!confirm(`Die Woche geht jetzt an ${user.name}. Alle Tageszettel dieser Woche werden mitgeschickt.\n\nPrüfe vorher bitte, ob alle Tage stimmen.`)) return;
+              try { await api('/week-sheets', { method: 'POST', body: { user_id: uid, week_start: ws } }); await showWeek('An den Mitarbeiter geschickt.'); }
+              catch (ex) { err.textContent = ex.message; }
+            } }, weekSheet ? 'Neu an den Mitarbeiter schicken' : 'An den Mitarbeiter schicken'),
+            weekSheet ? h('button', { onclick: () => openPdf(`/week-sheets/${weekSheet.id}/pdf`).catch((ex) => { err.textContent = ex.message; }) }, 'PDF ansehen') : null),
+          sorted.length ? h('p', { class: 'hint' }, 'Der Zettel wird beim Erstellen aus den Balken gemacht (Beginn 7:00, Ende am letzten Balken, Pause nach der Regel). Danach ist er unabhängig von den Balken.') : null),
       );
-    } catch (e) { err.textContent = e.message; result.replaceChildren(); }
+    } catch (e) { err.textContent = e.message; weekBox.replaceChildren(); }
   };
+
+  const showMonth = async () => {
+    err.textContent = '';
+    const uid = Number(userSel.value);
+    const user = users.find((u) => u.id === uid);
+    if (!user || !/^\d{4}-\d{2}$/.test(monthIn.value)) { monthBox.replaceChildren(); return; }
+    const [y, m] = monthIn.value.split('-').map(Number);
+    const first = `${monthIn.value}-01`;
+    const last = toDateStr(new Date(y, m, 0));
+    try {
+      const wsh = await api(`/week-sheets?from=${toDateStr(new Date(y, m - 1, -5))}&to=${last}&user_id=${uid}`);
+      const conf = wsh.filter((w) => w.status === 'confirmed').sort((a, b) => a.week_start.localeCompare(b.week_start));
+      const days = conf.flatMap((w) => w.snapshot.days.map((d) => ({ ...d, kw: w.snapshot.kw }))).filter((d) => d.date >= first && d.date <= last);
+      const open = wsh.filter((w) => w.status !== 'confirmed');
+      const total = days.reduce((a, d) => a + d.paid_ms, 0);
+      const kmOf = (d) => d.lines.filter((l) => l.kind === 'travel' && l.vehicle === 'privat').reduce((a, l) => a + (l.km ?? 0), 0);
+      const km = days.reduce((a, d) => a + kmOf(d), 0);
+      const rate = 0.3;
+      monthBox.replaceChildren(h('div', { class: 'card' },
+        h('h2', {}, `Monatszettel · ${user.name} · ${String(m).padStart(2, '0')}/${y}`),
+        days.length
+          ? h('table', {}, h('thead', {}, h('tr', {}, ...['KW', 'Tag', 'Bezahlt', 'Privatauto km'].map((t) => h('th', {}, t)))),
+              h('tbody', {}, ...days.map((d) => h('tr', {}, h('td', {}, String(d.kw)), h('td', {}, deDay(d.date)), h('td', {}, `${hours(d.paid_ms)} Std`), h('td', {}, kmOf(d) ? num(kmOf(d)) : '–'))),
+                h('tr', {}, h('td', {}, h('strong', {}, 'Summe')), h('td', {}), h('td', {}, h('strong', {}, `${hours(total)} Std`)), h('td', {}, h('strong', {}, km ? `${num(km)} km · ${num(km * rate, 2)} €` : '–')))))
+          : h('p', { class: 'hint' }, 'In diesem Monat gibt es noch keine bestätigten Wochen.'),
+        open.length ? h('p', { class: 'hint warn' }, `Noch nicht bestätigt: ${open.map((w) => `KW ${w.snapshot.kw}`).join(', ')}. Diese Tage fehlen hier.`) : null,
+        h('p', { class: 'hint' }, 'Es zählen nur bestätigte Wochen. Kilometergeld: 0,30 € pro Kilometer mit dem Privatauto.')));
+    } catch (e) { err.textContent = e.message; monthBox.replaceChildren(); }
+  };
+
+  userSel.onchange = () => { showWeek(); showMonth(); };
+  weekSel.onchange = () => showWeek();
+  monthIn.onchange = () => showMonth();
   main.replaceChildren(
     h('h1', {}, 'Lohn und Kilometer'),
-    h('p', { class: 'hint' }, 'Berechnet aus den Zetteln, die deine Mitarbeiter abgegeben haben. Die Pause ist die Pause auf dem Zettel.'),
-    h('div', { class: 'card' },
-      h('div', { class: 'form-row' }, h('div', {}, h('label', {}, 'Mitarbeiter'), userSel), h('div', {}, h('label', {}, 'Zeitraum'), typeSel), dayBox, monthBox, rangeBox,
-        h('div', {}, h('label', {}, 'Euro pro Kilometer'), rateIn)),
-      h('div', { class: 'actions', style: 'margin-top:12px' }, h('button', { type: 'button', class: 'primary', onclick: show }, 'Anzeigen')),
-      err),
-    result,
+    h('p', { class: 'hint' }, 'Hier machst du die Woche für einen Mitarbeiter fertig: Zettel erstellen, prüfen, schicken. Wenn er bestätigt hat, liegt die Woche im Archiv. Aus den bestätigten Wochen entsteht der Monatszettel für die Lohnabrechnung.'),
+    h('div', { class: 'card' }, h('div', { class: 'form-row' }, h('div', {}, h('label', {}, 'Mitarbeiter'), userSel), h('div', {}, h('label', {}, 'Kalenderwoche'), weekSel))),
+    err, weekBox,
+    h('div', { class: 'card' }, h('div', { class: 'form-row' }, h('div', {}, h('label', {}, 'Monatszettel für Monat'), monthIn))),
+    monthBox,
   );
-  if (users.length) show();
+  if (users.length) { showWeek(); showMonth(); }
 }
 
 Object.assign(pages, { mitarbeiter, tag, woche, kunde, kunden, berichte, statistik, einstellungen, belege, lohn });

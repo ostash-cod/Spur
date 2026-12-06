@@ -164,3 +164,28 @@ test('Chef legt einen Balken an (Klick in der Wochenansicht)', async () => {
   // der Zettel wird nicht angelegt und nicht verändert
   assert.equal(db.prepare('SELECT COUNT(*) c FROM sheets').get().c, 0);
 });
+
+test('Wochenzettel aus den Balken: Rahmen ab 07:00, Pause nach Regel, bestehende Zettel bleiben', async () => {
+  const db = openDb(':memory:');
+  const a = createUser(db, { name: 'Chef', role: 'admin' });
+  const w = createUser(db, { name: 'Mitarbeiter' });
+  const app = await buildApp({ db });
+  const tok = async (c) => (await app.inject({ method: 'POST', url: '/api/login', payload: { code: c } })).json().token;
+  const [at, wt] = [await tok(a.code), await tok(w.code)];
+  const call = (m, u, t, p) => app.inject({ method: m, url: u, headers: { authorization: `Bearer ${t}` }, payload: p });
+  const site = Number(db.prepare("INSERT INTO sites (name, color, kind) VALUES ('Lilienstraße', '#E91E63', 'baustelle')").run().lastInsertRowid);
+  const t0 = Date.UTC(2026, 10, 11, 6, 20); // Mittwoch 07:20 Ortszeit
+  await call('POST', '/api/segments', at, { user_id: w.id, kind: 'work', site_id: site, started_at: t0, ended_at: t0 + 9 * 3600000 });
+  assert.equal((await call('POST', '/api/sheets/from-bars', wt, { user_id: w.id, week_start: '2026-11-09' })).statusCode, 403);
+  const r = await call('POST', '/api/sheets/from-bars', at, { user_id: w.id, week_start: '2026-11-11' });
+  assert.equal(r.statusCode, 200);
+  assert.deepEqual(r.json().made, ['2026-11-11']);
+  const sh = JSON.parse(db.prepare('SELECT data FROM sheets').get().data);
+  assert.equal(sh.start, Date.UTC(2026, 10, 11, 6, 0)); // 07:00 Ortszeit
+  assert.equal(sh.end, t0 + 9 * 3600000);
+  assert.equal(sh.pause_min, 45); // 9:30 Std
+  // zweiter Aufruf ändert nichts
+  const r2 = await call('POST', '/api/sheets/from-bars', at, { user_id: w.id, week_start: '2026-11-09' });
+  assert.deepEqual(r2.json().kept, ['2026-11-11']);
+  assert.deepEqual(r2.json().made, []);
+});
