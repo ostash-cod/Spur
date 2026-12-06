@@ -2300,6 +2300,14 @@ async function openPdf(path, title = 'Wochenzettel') {
   fileViewer(await res.blob(), title);
 }
 
+// Große Pfeile links und rechts am Rand (bleiben beim Scrollen stehen): schneller zur vorigen oder nächsten Woche/Tag.
+function sideNav(labelPrev, labelNext, onPrev, onNext) {
+  return [
+    h('button', { class: 'side-nav side-prev', type: 'button', 'aria-label': labelPrev, title: labelPrev, onclick: onPrev }, '‹'),
+    h('button', { class: 'side-nav side-next', type: 'button', 'aria-label': labelNext, title: labelNext, onclick: onNext }, '›'),
+  ];
+}
+
 async function tagesansicht(main, userId, dateStr) {
   const users = await api('/users');
   const customers = (await api('/customers')).filter((c) => !c.archived);
@@ -2464,6 +2472,7 @@ async function tagesansicht(main, userId, dateStr) {
         h('button', { onclick: () => (location.hash = `#/woche/${userId}/${date}${weekCust ? `/${weekCust}` : ''}`) }, '▦ Woche'),
       ),
     ),
+    ...sideNav('Vortag', 'Nächster Tag', () => go(-1), () => go(1)),
     h('div', { class: 'daygrid' },
       h('div', { class: 'dayleft' }, ...cards),
       right.length ? h('div', { class: 'dayright' }, ...right) : null),
@@ -2868,6 +2877,7 @@ async function woche(main, userArg, dateStr, custArg) {
       h('h1', { style: 'margin:0' }, monthName, h('span', { class: 'wkw' }, ` / KW ${isoWeek(dates[3])}`)),
     )),
     ...(pcust ? [prüfLeiste()] : []),
+    ...sideNav('Woche zurück', 'Woche vor', () => go(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 7)), () => go(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 7))),
     h('div', { class: 'card wcard' },
       // Die Zeile mit den Wochentagen bleibt unter der festen Leiste stehen.
       h('div', { class: 'wgrid whdr', style: `grid-template-columns:${gridCols}` },
