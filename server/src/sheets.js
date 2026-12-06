@@ -116,7 +116,7 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     }
     return t;
   };
-  function frameFromBars(userId, date) {
+  function frameFromBars(userId, date, ov = {}) {
     const base = Date.parse(`${date}T00:00:00Z`);
     const days = db.prepare('SELECT id, started_at, ended_at FROM days WHERE user_id = ? AND started_at >= ? AND started_at < ? ORDER BY started_at')
       .all(userId, base - 86400000, base + 2 * 86400000).filter((d) => dateKey(d.started_at) === date);
@@ -127,8 +127,11 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     const first = segs[0].started_at;
     const last = Math.max(...segs.map((x) => x.ended_at));
     const seven = localMs(date, 7, 0);
-    const start = first <= seven + 30 * 60000 ? seven : round5(first);
-    const end = Math.max(round5(last), start);
+    let start = first <= seven + 30 * 60000 ? seven : round5(first);
+    let end = Math.max(round5(last), start);
+    if (isMs(ov.start)) start = round5(ov.start);
+    if (isMs(ov.end)) end = round5(ov.end);
+    if (end <= start) return { skip: 'Ende liegt vor dem Beginn' };
     const lines = [];
     let cursor = start;
     let brk = 0;
@@ -156,11 +159,14 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     const made = [];
     const kept = [];
     const skipped = [];
+    const only = DATE_RE.test(b.date ?? '') ? b.date : null; // nur dieser Tag (Klick auf den gestrichelten Rahmen)
+    if (only && (only < ws || only > addDays(ws, 6))) return reply.code(400).send({ error: 'Tag liegt nicht in dieser Woche' });
     for (let i = 0; i < 7; i++) {
       const date = addDays(ws, i);
+      if (only && date !== only) continue;
       const exists = db.prepare('SELECT 1 FROM sheets WHERE user_id = ? AND date = ?').get(userId, date);
       if (exists && b.replace !== true) { kept.push(date); continue; }
-      const f = frameFromBars(userId, date);
+      const f = frameFromBars(userId, date, only ? { start: b.start, end: b.end } : {});
       if (f.skip) { if (!exists) skipped.push({ date, why: f.skip }); else kept.push(date); continue; }
       const v = validate(f);
       if (!v.error) v.data = JSON.stringify({ ...JSON.parse(v.data), from_bars: true });

@@ -2527,7 +2527,13 @@ async function woche(main, userArg, dateStr, custArg) {
         const bottom = Math.min(colH, yOf(fe, pd.d));
         const frame = h('div', { class: `wframe${sh ? '' : ' prev'}`, style: `top:${top}px;height:${Math.max(4, bottom - top)}px`, title: sh ? 'Bezahlte Zeit laut Zettel. Oben oder unten ziehen zum Ändern.' : 'Vorschau: so würde der Zettel. „Wochenzettel erstellen“ macht ihn.' },
           h('span', { class: 'wframe-t' }, `${fmtTime(fs)}`), h('span', { class: 'wframe-b' }, `${fmtTime(fe)}`));
-        if (sh && !locked) {
+        if (!locked) {
+          // Haltepunkte ("Magnet"): Grenzen der Balken dieses Tages. Wer nah daran loslässt, landet genau dort.
+          const snapPts = [...new Set(pd.blocks.flatMap((x) => [x.start, x.end]).map((ms) => Math.round(ms / 300000) * 300000))];
+          const SNAP_PX = 10;
+          const createDay = async (start, end) => {
+            await api('/sheets/from-bars', { method: 'POST', body: { user_id: user.id, week_start: toDateStr(dates[0]), date: pd.key, start, end } });
+          };
           for (const edge of ['top', 'bottom']) {
             const hd = h('div', { class: `wframe-h ${edge}`, title: edge === 'top' ? 'Beginn ziehen' : 'Ende ziehen' }, h('span', { class: 'wframe-grip' }, '≡'));
             hd.addEventListener('click', (e) => e.stopPropagation());
@@ -2535,29 +2541,38 @@ async function woche(main, userArg, dateStr, custArg) {
               e.preventDefault(); e.stopPropagation();
               const base = new Date(pd.d.getFullYear(), pd.d.getMonth(), pd.d.getDate(), h0).getTime();
               const colTop = col.getBoundingClientRect().top;
-              let cur = edge === 'top' ? sh.start : sh.end;
+              let curS = fs, curE = fe;
               const move = (ev) => {
-                const min = Math.round(((ev.clientY - colTop) / WEEK_PX_PER_MIN) / 5) * 5;
-                let ms = base + min * 60000;
-                if (edge === 'top') ms = Math.min(ms, sh.end - 300000); else ms = Math.max(ms, sh.start + 300000);
-                cur = ms;
-                const t = edge === 'top' ? yOf(ms, pd.d) : yOf(sh.start, pd.d);
-                const bt = edge === 'bottom' ? yOf(ms, pd.d) : yOf(sh.end, pd.d);
+                const py = ev.clientY - colTop;
+                let ms = base + Math.round((py / WEEK_PX_PER_MIN) / 5) * 5 * 60000;
+                let best = null;
+                for (const pt of snapPts) { const d = Math.abs(yOf(pt, pd.d) - py); if (d <= SNAP_PX && (best == null || d < best.d)) best = { d, pt }; }
+                if (best) ms = best.pt;
+                if (edge === 'top') { ms = Math.min(ms, curE - 300000); curS = ms; } else { ms = Math.max(ms, curS + 300000); curE = ms; }
+                const t = yOf(curS, pd.d), bt = yOf(curE, pd.d);
                 frame.style.top = `${t}px`; frame.style.height = `${Math.max(4, bt - t)}px`;
                 frame.querySelector(edge === 'top' ? '.wframe-t' : '.wframe-b').textContent = fmtTime(ms);
+                frame.classList.toggle('snapped', !!best);
               };
               const up = async () => {
                 document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up);
-                const changed = edge === 'top' ? cur !== sh.start : cur !== sh.end;
-                if (!changed) return;
+                if (curS === fs && curE === fe) return;
                 try {
-                  await api(`/sheets/${sh.id}`, { method: 'PUT', body: { start: edge === 'top' ? cur : sh.start, end: edge === 'bottom' ? cur : sh.end, pause_min: sh.pause_min, lines: sh.lines } });
+                  if (sh) await api(`/sheets/${sh.id}`, { method: 'PUT', body: { start: curS, end: curE, pause_min: sh.pause_min, lines: sh.lines } });
+                  else await createDay(curS, curE);
                 } catch (ex) { alert(ex.message); }
                 route();
               };
               document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
             });
             frame.append(hd);
+          }
+          if (!sh) {
+            frame.append(h('button', { class: 'wframe-make', title: 'Aus diesem Rahmen den Zettel für diesen Tag anlegen', onclick: async (e) => {
+              e.stopPropagation();
+              try { await createDay(fs, fe); } catch (ex) { alert(ex.message); }
+              route();
+            } }, 'Zettel anlegen'));
           }
         }
         col.append(frame);

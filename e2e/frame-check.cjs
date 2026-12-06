@@ -39,6 +39,12 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   await page.waitForTimeout(800);
   const sh = (await (await fetch(base + `/api/sheets?from=${date}&to=${date}&user_id=${w.user.id}`, { headers: { Authorization: `Bearer ${boss}` } })).json())[0];
   ok(sh.end < d(17, 0) && sh.end % 300000 === 0, 'Ziehen am unteren Rand ändert das Ende des Zettels: ' + new Date(sh.end).toTimeString().slice(0, 5));
+  // Zettel löschen: Rahmen wird gestrichelt, Knopf "Zettel anlegen" macht ihn wieder
+  await fetch(base + `/api/sheets/${sh.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${boss}` } });
+  await page.reload(); await page.waitForSelector('.wframe.prev');
+  await page.click('.wframe-make'); await page.waitForTimeout(800);
+  const sh2 = (await (await fetch(base + `/api/sheets?from=${date}&to=${date}&user_id=${w.user.id}`, { headers: { Authorization: `Bearer ${boss}` } })).json())[0];
+  ok(!!sh2 && (await page.locator('.wframe:not(.prev)').count()) === 1, 'Klick auf "Zettel anlegen" macht aus der Vorschau einen Zettel');
   ok(errors.length === 0, 'keine Fehler im Browser ' + errors.join('; '));
   await browser.close();
 })().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => srv && srv.kill());

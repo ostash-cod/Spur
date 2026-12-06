@@ -239,3 +239,7 @@ main.wide .wcard { overflow: visible; }
 .wframe-h.top { top: -10px; } .wframe-h.bottom { bottom: -10px; }
 .wframe-grip { background: #111; color: #fff; font-size: 12px; line-height: 12px; width: 44px; text-align: center; border-radius: 6px; box-shadow: 0 0 0 2px #fff; }
 .wframe-h:hover .wframe-grip { background: #F5C400; color: #111; }
+
+.wframe.snapped { border-color: #F5C400; }
+.wframe-make { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); pointer-events: auto; z-index: 20; font-size: 11px; padding: 2px 8px; border-radius: 6px; background: #fff; border: 1px solid #666; color: #111; cursor: pointer; }
+.wframe-make:hover { background: #F5C400; }
