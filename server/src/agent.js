@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { hashToken } from './auth.js';
 import { mondayOfDate } from './weeksheets.js';
-import { listReleases, releaseDetail } from './releases.js';
+import { listReleases, releaseDetail, markInvoiced } from './releases.js';
 
 // Zugang für Agenten (Claude Code in der Werkstatt): NUR LESEN, getrennt vom Login des Chefs.
 // Der Schlüssel sieht nur, was der Chef als abgegebenen Zettel bekommt: Zeiten, Pausen, Kilometer, Beschreibungen,
@@ -74,8 +74,16 @@ export function registerAgentRoutes(app, { db, requireAdmin }) {
     const id = Number(req.params.id);
     const r = db.prepare('SELECT status FROM report_releases WHERE id = ?').get(id);
     if (!r) return reply.code(404).send({ error: 'Zettel nicht gefunden' });
-    if (r.status !== 'freigegeben') return reply.code(409).send({ error: `Der Zettel hat schon den Status „${r.status}“.` });
     const lex = typeof req.body?.lexoffice_id === 'string' ? req.body.lexoffice_id.trim().slice(0, 80) : null;
+    // Mit Rechnungsnummer (Rechnung ist in LexOffice fertig): Zettel gilt als abgerechnet. Geht aus „freigegeben“ oder „entwurf“.
+    if (req.body?.invoice_no !== undefined && req.body?.invoice_no !== null && req.body?.invoice_no !== '') {
+      if (r.status !== 'freigegeben' && r.status !== 'entwurf') return reply.code(409).send({ error: `Der Zettel hat schon den Status „${r.status}“.` });
+      const full = db.prepare('SELECT * FROM report_releases WHERE id = ?').get(id);
+      const done = await markInvoiced(db, full, req.body.invoice_no, { lexofficeId: lex || null });
+      if (done.error) return reply.code(done.code).send({ error: done.error });
+      return { ok: true, status: 'abgerechnet', invoice_no: done.invoiceNo };
+    }
+    if (r.status !== 'freigegeben') return reply.code(409).send({ error: `Der Zettel hat schon den Status „${r.status}“.` });
     db.prepare("UPDATE report_releases SET status = 'entwurf', lexoffice_id = ?, draft_at = ? WHERE id = ?").run(lex || null, Date.now(), id);
     return { ok: true };
   });

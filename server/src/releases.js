@@ -68,6 +68,25 @@ export function releaseDetail(db, id) {
   };
 }
 
+/** Rechnungsnummer eintragen: PDF neu mit „Stundennachweis zu Rechnung …“, Status „abgerechnet“. Die Nummer muss neu sein. */
+export async function markInvoiced(db, r, rawNo, extra = {}) {
+  const invoiceNo = text(rawNo, 40);
+  if (!invoiceNo) return { error: 'Rechnungsnummer fehlt', code: 400 };
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._/-]{1,39}$/u.test(invoiceNo)) return { error: 'Rechnungsnummer ungültig (Buchstaben, Zahlen, Bindestrich)', code: 400 };
+  const used = db.prepare('SELECT sn FROM report_releases WHERE invoice_no = ? COLLATE NOCASE AND id <> ?').get(invoiceNo, r.id);
+  if (used) return { error: `Die Rechnungsnummer ${invoiceNo} gehört schon zum Zettel ${used.sn}.`, code: 409 };
+  const model = JSON.parse(r.model);
+  model.sn = r.sn;
+  model.invoiceNo = invoiceNo;
+  const pdf = await renderReportPdf(model);
+  inTransaction(db, () => {
+    db.prepare("UPDATE report_releases SET invoice_no = ?, model = ?, pdf = ?, status = 'abgerechnet', invoiced_at = ?, lexoffice_id = COALESCE(?, lexoffice_id), draft_at = COALESCE(draft_at, ?) WHERE id = ?")
+      .run(invoiceNo, JSON.stringify(model), pdf, Date.now(), extra.lexofficeId ?? null, Date.now(), r.id);
+    if (r.mark_id) db.prepare('UPDATE billing_marks SET invoice_no = ? WHERE id = ?').run(invoiceNo, r.mark_id);
+  });
+  return { invoiceNo };
+}
+
 export function registerReleaseRoutes(app, { db, requireAdmin }) {
   // Freigeben: Zettel fest speichern. Body wie beim Kundenbericht (customer_id, type, from, to, options).
   app.post('/api/reports/release', { preHandler: requireAdmin }, async (req, reply) => {
@@ -121,17 +140,9 @@ export function registerReleaseRoutes(app, { db, requireAdmin }) {
       db.prepare("UPDATE report_releases SET status = 'entwurf', draft_at = ? WHERE id = ?").run(Date.now(), id);
       return { ok: true };
     }
-    const invoiceNo = text(b.invoice_no, 40);
-    if (!invoiceNo) return reply.code(400).send({ error: 'Rechnungsnummer fehlt' });
-    const model = JSON.parse(r.model);
-    model.sn = r.sn;
-    model.invoiceNo = invoiceNo;
-    const pdf = await renderReportPdf(model);
-    inTransaction(db, () => {
-      db.prepare("UPDATE report_releases SET invoice_no = ?, model = ?, pdf = ?, status = 'abgerechnet', invoiced_at = ? WHERE id = ?").run(invoiceNo, JSON.stringify(model), pdf, Date.now(), id);
-      if (r.mark_id) db.prepare('UPDATE billing_marks SET invoice_no = ? WHERE id = ?').run(invoiceNo, r.mark_id);
-    });
-    return { ok: true, invoice_no: invoiceNo };
+    const done = await markInvoiced(db, r, b.invoice_no);
+    if (done.error) return reply.code(done.code).send({ error: done.error });
+    return { ok: true, invoice_no: done.invoiceNo };
   });
 
   // Zurückziehen: nur solange noch kein Entwurf und keine Rechnung daraus geworden ist.

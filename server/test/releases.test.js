@@ -126,3 +126,34 @@ test('Anfahrt pro Tag: Tage ohne Haken zählen nicht; Tage-Liste für die Haken'
     assert.equal(list[0].positions.find((p) => p.art === 'Kilometer').menge, 14.4);
   } finally { globalThis.fetch = real; }
 });
+
+test('Agent mit Recht „melden“: Rechnungsnummer macht den Zettel „abgerechnet“; Nummer nur einmal; Format der Liste bleibt', async () => {
+  const { app, call, cust, work } = await setup();
+  work('2026-11-25', 3);
+  const readKey = (await call('POST', '/api/agent-keys', { label: 'lesen' })).json();
+  const markKey = (await call('POST', '/api/agent-keys', { label: 'melden', can_mark: true })).json();
+  const a = (await call('POST', '/api/reports/release', { customer_id: cust, type: 'range', from: '2026-11-20', to: '2026-11-23', options: {} })).json();
+  const b = (await call('POST', '/api/reports/release', { customer_id: cust, type: 'range', from: '2026-11-24', to: '2026-11-30', options: {} })).json();
+  const ag = (key, method, url, payload) => app.inject({ method, url, payload, headers: { authorization: `Bearer ${key}` } });
+  const before = (await ag(readKey.key, 'GET', '/api/agent/releases')).json()[0];
+  assert.deepEqual(Object.keys(before).sort(), ['created_at', 'customer', 'days', 'from', 'hinweis', 'id', 'invoice_no', 'lexoffice_id', 'positions', 'rate', 'sn', 'status', 'status_text', 'to', 'total_net_amount', 'travel'].sort());
+  // ohne Recht: 403, auch mit Nummer
+  assert.equal((await ag(readKey.key, 'POST', `/api/agent/releases/${a.id}/draft`, { lexoffice_id: 'x', invoice_no: 'RE26055' })).statusCode, 403);
+  // ungültig
+  assert.equal((await ag(markKey.key, 'POST', `/api/agent/releases/${a.id}/draft`, { invoice_no: '<b>' })).statusCode, 400);
+  // gültig
+  const ok = await ag(markKey.key, 'POST', `/api/agent/releases/${a.id}/draft`, { lexoffice_id: 'lx-1', invoice_no: 'RE26055' });
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.json().status, 'abgerechnet');
+  assert.equal((await ag(readKey.key, 'GET', '/api/agent/releases')).json().length, 1); // nur noch der zweite
+  assert.equal((await ag(readKey.key, 'GET', '/api/agent/releases?status=abgerechnet')).json()[0].lexoffice_id, 'lx-1');
+  // gleiche Nummer für einen anderen Zettel: 409
+  assert.equal((await ag(markKey.key, 'POST', `/api/agent/releases/${b.id}/draft`, { invoice_no: 're26055' })).statusCode, 409);
+  // schon abgerechnet: nicht nochmal
+  assert.equal((await ag(markKey.key, 'POST', `/api/agent/releases/${a.id}/draft`, { invoice_no: 'RE26099' })).statusCode, 409);
+  // PDF trägt die Nummer, Archiv zeigt sie
+  const row = (await call('GET', '/api/releases')).json().find((r) => r.id === a.id);
+  assert.equal(row.invoice_no, 'RE26055'); assert.equal(row.status, 'abgerechnet');
+  // von Hand für den zweiten Zettel
+  assert.equal((await call('PATCH', `/api/releases/${b.id}`, { invoice_no: 'RE26056' })).statusCode, 200);
+});
