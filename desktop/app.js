@@ -1178,7 +1178,19 @@ function customerDialog(c) {
     note: h('textarea', { id: 'k-notiz', rows: 2, style: 'width:100%;max-width:none' }, v.note ?? ''),
   };
   let kind = v.kind === 'privat' ? 'privat' : 'firma';
-  const kindBtn = (k, label) => h('button', { type: 'button', class: 'small', 'aria-pressed': String(kind === k), onclick: () => { kind = k; showKind(); } }, label);
+  // Beim Wechsel zwischen Firma und Privatperson bleibt der Name erhalten: „Herr Stefan Schmortte“ wird Anrede, Vorname, Nachname (und zurück).
+  const carryName = (k) => {
+    if (k === 'privat' && !f.first_name.value.trim() && !f.last_name.value.trim() && f.company.value.trim()) {
+      const words = f.company.value.trim().split(/\s+/);
+      const sal = ['Frau', 'Herr', 'Familie', 'Divers'].find((x) => x.toLowerCase() === (words[0] ?? '').toLowerCase());
+      if (sal) { f.salutation.value = sal; words.shift(); }
+      if (words.length >= 2) { f.first_name.value = words.slice(0, -1).join(' '); f.last_name.value = words[words.length - 1]; }
+      else f.last_name.value = words.join(' ');
+    } else if (k === 'firma' && !f.company.value.trim()) {
+      f.company.value = [f.salutation.value, f.first_name.value.trim(), f.last_name.value.trim()].filter(Boolean).join(' ');
+    }
+  };
+  const kindBtn = (k, label) => h('button', { type: 'button', class: 'small', 'aria-pressed': String(kind === k), onclick: () => { kind = k; carryName(k); showKind(); } }, label);
   const kinds = [kindBtn('firma', 'Firma'), kindBtn('privat', 'Privatperson')];
   const firmaBox = h('div', {}, h('div', { class: 'row' }, field('Firmenname', f.company, 2), field('Ansprechpartner (optional)', f.contact_person, 2)));
   const personBox = h('div', {}, h('div', { class: 'row' }, field('Anrede', f.salutation, 1), field('Vorname', f.first_name, 2), field('Nachname', f.last_name, 2)));
