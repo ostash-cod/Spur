@@ -227,3 +227,8 @@ main.wide .wcard { overflow: visible; }
 .wframe-t { top: -2px; } .wframe-b { bottom: -2px; }
 .wframe-h { position: absolute; left: 0; right: 0; height: 12px; cursor: ns-resize; pointer-events: auto; }
 .wframe-h.top { top: -7px; } .wframe-h.bottom { bottom: -7px; }
+
+/* Marken am Rahmen kleiner, außerhalb des Balken-Textes; Streifen "+ Zeiteintrag" fängt keine Mausklicks ab */
+.wframe-t, .wframe-b { font-size: 10px; line-height: 13px; padding: 0 3px; right: 0; }
+.wframe-t { top: -13px; } .wframe-b { bottom: -13px; }
+.wnew { pointer-events: none; }

@@ -2572,7 +2572,7 @@ async function woche(main, userArg, dateStr, custArg) {
       return min;
     };
     col.addEventListener('mousemove', (e) => {
-      if (e.target.closest('.wblock')) { hint.style.display = 'none'; return; }
+      if (e.target.closest('.wblock') || e.target.closest('.wframe-h')) { hint.style.display = 'none'; return; }
       const min = snapMin(e);
       hint.style.display = 'flex';
       hint.style.top = `${min * WEEK_PX_PER_MIN}px`;
