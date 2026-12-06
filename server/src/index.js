@@ -1,9 +1,13 @@
+import { setDefaultResultOrder } from 'node:dns';
 import { writeFileSync, chmodSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { openDb, purgeRoutePoints } from './db.js';
 import { createUser } from './auth.js';
 import { buildApp } from './app.js';
+
+// Ausgehende Verbindungen zuerst über IPv4 (Google-Schlüssel ist auf die IPv4-Adresse des Servers eingeschränkt).
+setDefaultResultOrder('ipv4first');
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dataDir = process.env.SPUR_DATA_DIR ?? join(here, '..', 'data');
