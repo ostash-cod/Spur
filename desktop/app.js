@@ -1723,6 +1723,37 @@ function sheetEditDialog(sh, siteById, done) {
   );
 }
 
+// Chef legt einen Balken an (Klick auf eine leere Stelle im Wochenbild). Gehört zur Kundenabrechnung, ändert keinen Zettel.
+function newBlockDialog(user, day, startMin, sites, done) {
+  const date = toDateStr(day);
+  const err = h('p', { class: 'error' });
+  const hhmm = (m) => `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
+  const start = h('input', { type: 'time', step: 300, value: hhmm(startMin), style: 'width:auto' });
+  const end = h('input', { type: 'time', step: 300, value: hhmm(Math.min(24 * 60 - 5, startMin + 120)), style: 'width:auto' });
+  const kind = h('select', {}, h('option', { value: 'work' }, 'Arbeit auf Baustelle'), h('option', { value: 'break' }, 'Pause'), h('option', { value: 'private' }, 'Privat'));
+  const site = h('select', {}, ...sites.filter((x) => !x.archived).map((x) => h('option', { value: x.id }, x.name)));
+  const siteRow = h('p', {}, 'Baustelle ', site);
+  kind.onchange = () => { siteRow.style.display = kind.value === 'work' ? '' : 'none'; };
+  const toMs = (v) => new Date(`${date}T${v}`).getTime();
+  const dlg = openDialog(
+    h('h2', {}, `Balken anlegen · ${user.name} · ${date.split('-').reverse().join('.')}`),
+    h('p', { class: 'hint' }, 'Der Balken gehört zur Abrechnung mit dem Kunden. Den Zettel des Mitarbeiters ändert er nicht.'),
+    h('p', {}, 'Von ', start, ' bis ', end),
+    h('p', {}, 'Art ', kind), siteRow,
+    err,
+    h('div', { class: 'actions' },
+      h('button', { class: 'primary', onclick: async () => {
+        try {
+          if (!start.value || !end.value) throw new Error('Bitte Von und Bis eintragen');
+          await api('/segments', { method: 'POST', body: { user_id: user.id, kind: kind.value, site_id: kind.value === 'work' ? Number(site.value) : null, started_at: toMs(start.value), ended_at: toMs(end.value) } });
+          dlg.close();
+          done();
+        } catch (ex) { err.textContent = ex.message; }
+      } }, 'Anlegen'),
+      h('button', { onclick: () => dlg.close() }, 'Abbrechen')),
+  );
+}
+
 // Chef trägt einen Tag nach, den der Mitarbeiter nicht aufgeschrieben hat. Danach kann er den Zettel wie jeden anderen bearbeiten.
 function addDayDialog(user, date, sites, done) {
   const err = h('p', { class: 'error' });
@@ -2350,6 +2381,27 @@ async function woche(main, userArg, dateStr, custArg) {
     const shown = new Set();
     const col = h('div', { class: 'wcol', style: `height:${colH}px` }, ...[...Array(h1 - h0)].map((_, k) => h('div', { class: 'wline', style: `top:${(k + 1) * 60 * WEEK_PX_PER_MIN}px` })));
     for (const b of pd.blocks) col.append(blockEl(b, pd, shown));
+    // Maus über eine leere Stelle: grauer Streifen "+ Zeiteintrag", Klick legt einen Balken an (wie bei Clockodo).
+    const hint = h('div', { class: 'wnew', style: 'display:none' }, h('span', {}, '+ Zeiteintrag'), h('span', { class: 'wnew-t' }));
+    col.append(hint);
+    const snapMin = (e) => {
+      const r = col.getBoundingClientRect();
+      const min = Math.max(0, Math.min((h1 - h0) * 60 - 5, Math.round(((e.clientY - r.top) / WEEK_PX_PER_MIN) / 5) * 5));
+      return min;
+    };
+    col.addEventListener('mousemove', (e) => {
+      if (e.target.closest('.wblock')) { hint.style.display = 'none'; return; }
+      const min = snapMin(e);
+      hint.style.display = 'flex';
+      hint.style.top = `${min * WEEK_PX_PER_MIN}px`;
+      hint.querySelector('.wnew-t').textContent = `Start ${pad2(h0 + Math.floor(min / 60))}:${pad2(min % 60)}`;
+    });
+    col.addEventListener('mouseleave', () => { hint.style.display = 'none'; });
+    col.addEventListener('click', (e) => {
+      if (e.target.closest('.wblock')) return;
+      const min = snapMin(e);
+      newBlockDialog(user, pd.d, h0 * 60 + min, sites, () => route());
+    });
     const loose = notes.filter((n) => n.date === pd.key && n.site_id == null && n.kind !== 'material');
     return { pd, i, col, loose };
   });

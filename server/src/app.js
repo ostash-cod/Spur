@@ -12,6 +12,7 @@ import { registerAgentRoutes } from './agent.js';
 import { registerBillingRoutes } from './billing.js';
 import { registerReceiptRoutes } from './receipts.js';
 import { registerPayrollRoutes } from './payroll.js';
+import { dateKey } from './report.js';
 import { snapshotDay, syncSheet, restoreDay, hasOriginal } from './daysync.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -470,6 +471,46 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
       throw err;
     }
     return { ok: true };
+  });
+
+  // Chef legt einen Balken für einen Mitarbeiter an (Klick auf eine leere Stelle in der Wochenansicht), zum Beispiel wenn das Handy nicht lief.
+  // Gehört zur Kundenabrechnung. Der Zettel des Mitarbeiters wird davon nicht verändert.
+  app.post('/api/segments', { preHandler: requireAdmin }, async (req, reply) => {
+    const b = req.body ?? {};
+    const userId = Number(b.user_id);
+    if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(userId)) return reply.code(400).send({ error: 'Mitarbeiter ungültig' });
+    if (!validTs(b.started_at) || !validTs(b.ended_at)) return reply.code(400).send({ error: 'Beginn und Ende werden gebraucht' });
+    if (b.ended_at <= b.started_at) return reply.code(400).send({ error: 'Das Ende muss nach dem Beginn liegen' });
+    if (b.ended_at - b.started_at > 24 * 3600000) return reply.code(400).send({ error: 'Ein Abschnitt kann höchstens 24 Stunden dauern' });
+    const kind = b.kind ?? 'work';
+    if (!SEG_KINDS.includes(kind)) return reply.code(400).send({ error: 'Art ungültig' });
+    const siteId = kind === 'work' ? Number(b.site_id) : null;
+    if (kind === 'work' && (!siteId || !db.prepare('SELECT 1 FROM sites WHERE id = ?').get(siteId))) return reply.code(400).send({ error: 'Bitte eine Baustelle wählen' });
+    const date = dateKey(b.started_at);
+    const base = Date.parse(`${date}T00:00:00Z`);
+    let day = db.prepare('SELECT * FROM days WHERE user_id = ? AND started_at >= ? AND started_at < ? ORDER BY started_at')
+      .all(userId, base - 86400000, base + 2 * 86400000).find((d) => dateKey(d.started_at) === date);
+    if (day && overlaps(day.id, b.started_at, b.ended_at, -1)) return reply.code(409).send({ error: 'Die Zeit überschneidet sich mit einem anderen Abschnitt an diesem Tag' });
+    const now = Date.now();
+    db.exec('BEGIN');
+    try {
+      if (!day) {
+        const info = db.prepare('INSERT INTO days (user_id, client_id, started_at, ended_at, chef_edited) VALUES (?, ?, ?, ?, 1)')
+          .run(userId, `chef-${now}-${Math.random().toString(36).slice(2, 10)}`, b.started_at, b.ended_at);
+        day = { id: Number(info.lastInsertRowid) };
+      } else {
+        snapshotDay(db, day.id);
+        widenDay(day.id, b.started_at, b.ended_at, req.user.id);
+      }
+      const info = db.prepare("INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at, source, chef_edited, created_at) VALUES (?, ?, ?, ?, ?, ?, 'manual', 1, ?)")
+        .run(day.id, `chef-${now}-${Math.random().toString(36).slice(2, 10)}`, siteId, kind, b.started_at, b.ended_at, now);
+      logChange(db, { item: 'segment', itemId: Number(info.lastInsertRowid), field: 'created', oldValue: null, newValue: b.started_at, by: req.user.id });
+      db.exec('COMMIT');
+      return reply.code(201).send({ ok: true, id: Number(info.lastInsertRowid), day_id: day.id });
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   });
 
   // Chef teilt einen Abschnitt in zwei: der erste endet bei "at", der zweite beginnt dort (gleiche Baustelle, danach änderbar).

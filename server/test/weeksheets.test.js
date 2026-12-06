@@ -135,3 +135,32 @@ test('Wochenzettel: Chef trägt Tag nach und löscht Tag, nur in unbestätigter 
   assert.equal(pdf.statusCode, 200);
 });
 
+
+test('Chef legt einen Balken an (Klick in der Wochenansicht)', async () => {
+  const db = openDb(':memory:');
+  const a = createUser(db, { name: 'Chef', role: 'admin' });
+  const w = createUser(db, { name: 'Mitarbeiter' });
+  const app = await buildApp({ db });
+  const tok = async (c) => (await app.inject({ method: 'POST', url: '/api/login', payload: { code: c } })).json().token;
+  const [at, wt] = [await tok(a.code), await tok(w.code)];
+  const call = (m, u, t, p) => app.inject({ method: m, url: u, headers: { authorization: `Bearer ${t}` }, payload: p });
+  const site = Number(db.prepare("INSERT INTO sites (name, color, kind) VALUES ('Lilienstraße', '#E91E63', 'baustelle')").run().lastInsertRowid);
+  const t0 = Date.UTC(2026, 10, 11, 7, 0); // Mittwoch 08:00 Ortszeit
+  const body = { user_id: w.id, kind: 'work', site_id: site, started_at: t0, ended_at: t0 + 4 * 3600000 };
+  assert.equal((await call('POST', '/api/segments', wt, body)).statusCode, 403);
+  assert.equal((await call('POST', '/api/segments', at, { ...body, site_id: 9999 })).statusCode, 400);
+  assert.equal((await call('POST', '/api/segments', at, { ...body, ended_at: body.started_at })).statusCode, 400);
+  const ok = await call('POST', '/api/segments', at, body);
+  assert.equal(ok.statusCode, 201);
+  // zweiter Balken am selben Tag: gleicher Tag, kein Überschneiden
+  assert.equal((await call('POST', '/api/segments', at, { ...body, started_at: t0 + 3600000, ended_at: t0 + 2 * 3600000 })).statusCode, 409);
+  const ok2 = await call('POST', '/api/segments', at, { ...body, started_at: t0 + 5 * 3600000, ended_at: t0 + 8 * 3600000 });
+  assert.equal(ok2.statusCode, 201);
+  assert.equal(ok2.json().day_id, ok.json().day_id);
+  const day = db.prepare('SELECT * FROM days WHERE id = ?').get(ok.json().day_id);
+  assert.equal(day.started_at, t0);
+  assert.equal(day.ended_at, t0 + 8 * 3600000);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM segments WHERE day_id = ?').get(day.id).c, 2);
+  // der Zettel wird nicht angelegt und nicht verändert
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM sheets').get().c, 0);
+});
