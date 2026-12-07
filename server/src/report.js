@@ -59,6 +59,8 @@ export const DEFAULT_OPTIONS = {
   zero_days: false, // Tage ohne Arbeit zeigen
   weekend_color: true,
   travel: false, // Anfahrten (Fahrzeit und Kilometer, hin und zurück) mitberechnen
+  head_customer: true, // Kunde im Kopf (klein)
+  head_site: true, // Baustelle im Kopf (groß)
   round_minutes: 0, // 0, 5, 10 oder 15: „Von“ und „Bis“ auf die nächsten X Minuten runden, daraus Dauer und Betrag
   orientation: 'auto', // auto, portrait, landscape
 };
@@ -66,7 +68,7 @@ export const DEFAULT_OPTIONS = {
 function mergeOptions(input = {}) {
   const o = { ...DEFAULT_OPTIONS, ...input, cols: { ...DEFAULT_OPTIONS.cols, ...(input.cols ?? {}) } };
   for (const k of Object.keys(DEFAULT_OPTIONS.cols)) o.cols[k] = !!o.cols[k];
-  for (const k of ['rate_head', 'totals', 'zero_days', 'weekend_color', 'travel']) o[k] = !!o[k];
+  for (const k of ['rate_head', 'totals', 'zero_days', 'weekend_color', 'travel', 'head_customer', 'head_site']) o[k] = !!o[k];
   o.round_minutes = [5, 10, 15].includes(Number(o.round_minutes)) ? Number(o.round_minutes) : 0;
   if (!['auto', 'portrait', 'landscape'].includes(o.orientation)) o.orientation = 'auto';
   return o;
@@ -75,7 +77,8 @@ function mergeOptions(input = {}) {
 // --- Berechnung ---------------------------------------------------------------
 // segments: Arbeitsabschnitte beim Kunden [{ userId, name, start, end }] (Millisekunden)
 // breaks: Pausen [{ userId, start, end }], notes: { 'YYYY-MM-DD': 'Text' }
-export function buildReportModel({ segments, breaks = [], customer, rate = null, issuer = {}, type = 'range', from, to, options, notes = {} }) {
+// sites: Baustellen des Kunden, an denen im Zeitraum gearbeitet wurde [{ id, name, address }] (für Kopf und Spalte „Baustelle“).
+export function buildReportModel({ segments, breaks = [], customer, rate = null, issuer = {}, type = 'range', from, to, options, notes = {}, sites = [] }) {
   const o = mergeOptions(options);
   // Erst die Uhrzeiten runden, dann rechnen: so passen „Von“, „Bis“, Stunden und Betrag zusammen.
   // (Deutschland liegt immer ganze Stunden neben UTC, deshalb geht das Runden direkt auf den Millisekunden.)
@@ -89,7 +92,8 @@ export function buildReportModel({ segments, breaks = [], customer, rate = null,
     if (k < from || k > to) continue;
     if (!days.has(k)) days.set(k, new Map());
     const people = days.get(k);
-    const p = people.get(s.userId) ?? { userId: s.userId, name: s.name, start: s.start, end: s.end, workMs: 0, breakMs: 0, freeMs: 0 };
+    const p = people.get(s.userId) ?? { userId: s.userId, name: s.name, start: s.start, end: s.end, workMs: 0, breakMs: 0, freeMs: 0, siteIds: [] };
+    if (s.siteId != null && !p.siteIds.includes(s.siteId)) p.siteIds.push(s.siteId);
     p.start = Math.min(p.start, s.start);
     p.end = Math.max(p.end, s.end);
     p.workMs += s.end - s.start;
@@ -106,6 +110,9 @@ export function buildReportModel({ segments, breaks = [], customer, rate = null,
     }
   }
 
+  // In der Spalte „Baustelle“ ohne den Kundennamen („Pauliweg 1, Feldhütter“ → „Pauliweg 1“), der steht schon im Kopf.
+  const cut = (n) => { const c = String(customer?.name ?? '').trim(); const parts = String(n).split(/\s*,\s*/); return c && parts.length > 1 ? parts.filter((x) => x.toLowerCase() !== c.toLowerCase()).join(', ') || n : n; };
+  const siteName = (id) => cut(sites.find((x) => x.id === id)?.name ?? '');
   const rows = [];
   let nettoSum = 0;
   let amountSum = 0;
@@ -120,12 +127,16 @@ export function buildReportModel({ segments, breaks = [], customer, rate = null,
       const betrag = round2(Math.max(0, netto - freeNetto) * (rate ?? 0));
       nettoSum += netto;
       amountSum += betrag;
-      return { name: p.name, von: clock(p.start), bis: clock(p.end), pause, brutto: round2(netto + pause), netto, satz: rate, betrag };
+      return { name: p.name, von: clock(p.start), bis: clock(p.end), pause, brutto: round2(netto + pause), netto, satz: rate, betrag, site: p.siteIds.map(siteName).filter(Boolean).join(' / ') };
     });
-    rows.push({ date: k, label: `${WEEKDAYS[weekdayOf(k)]} ${dmy(k)}`, weekday: weekdayOf(k), persons, note: notes[k] ?? '' });
+    // Baustellen des Tages in der Reihenfolge, in der dort gearbeitet wurde (für die Anfahrt).
+    const daySegs = segments.map(snap).filter((x) => x.end > x.start && dateKey(x.start) === k && x.siteId != null).sort((a, b) => a.start - b.start);
+    const siteIds = [...new Set(daySegs.map((x) => x.siteId))];
+    rows.push({ date: k, label: `${WEEKDAYS[weekdayOf(k)]} ${dmy(k)}`, weekday: weekdayOf(k), persons, note: notes[k] ?? '', siteIds });
   }
   return {
     customer,
+    sites,
     issuer,
     period: periodLabel(type, from, to),
     rate,
@@ -141,7 +152,7 @@ export function loadCustomerSegments(db, customerId, from, to) {
   const hi = parseKey(to) + 3 * DAY_MS;
   const rows = db
     .prepare(
-      `SELECT s.kind AS kind, s.started_at AS start, s.ended_at AS end, s.activity AS activity, s.billing AS billing, d.user_id AS userId, u.name AS name, si.customer_id AS customerId
+      `SELECT s.kind AS kind, s.started_at AS start, s.ended_at AS end, s.activity AS activity, s.billing AS billing, d.user_id AS userId, u.name AS name, si.customer_id AS customerId, s.site_id AS siteId
        FROM segments s
        JOIN days d ON d.id = s.day_id
        JOIN users u ON u.id = d.user_id
@@ -158,7 +169,9 @@ export function loadCustomerSegments(db, customerId, from, to) {
 }
 
 export function reportFileName(model, type, from, to) {
-  const street = String(model.customer.address ?? '').split(',')[0].trim();
+  // Bei genau einer Baustelle: deren Straße (aus Adresse oder Name), sonst die Straße des Kunden.
+  const one = model.sites?.length === 1 ? model.sites[0] : null;
+  const street = String((one ? one.address || one.name : model.customer.address) ?? '').split(',')[0].trim();
   let when;
   if (type === 'range') when = `${dmy(from).slice(0, 6)} bis ${dmy(to)}`;
   else when = model.period.replace('/', ' ');
@@ -172,7 +185,7 @@ const P_LINE = 12; // Zeilenhöhe Namen und Werte
 const N_LINE = 13; // Zeilenhöhe Notiz
 const F_TEXT = 9;
 const F_NOTE = 10;
-const WEIGHTS = { date: 0, name: 1.7, von: 0.9, bis: 0.9, pause: 1, brutto: 1, netto: 1, rate: 1.1, amount: 1.3, note: 3.3 };
+const WEIGHTS = { date: 0, name: 1.7, site: 1.7, von: 0.9, bis: 0.9, pause: 1, brutto: 1, netto: 1, rate: 1.1, amount: 1.3, note: 3.3 };
 
 function wrapText(doc, text, width) {
   const out = [];
@@ -210,6 +223,9 @@ export function renderReportPdf(model) {
   const c = o.cols;
   const cols = [{ key: 'date', title: 'Datum' }];
   if (c.names) cols.push({ key: 'name', title: 'Arbeitskraft' });
+  // Mehrere Baustellen im Zeitraum: Spalte „Baustelle“.
+  const multiSite = (model.sites?.length ?? 0) > 1;
+  if (multiSite) cols.push({ key: 'site', title: 'Baustelle' });
   if (c.times) cols.push({ key: 'von', title: 'Von' }, { key: 'bis', title: 'Bis' });
   if (c.pause) cols.push({ key: 'pause', title: 'Pause' });
   if (c.brutto) cols.push({ key: 'brutto', title: 'Brutto' });
@@ -260,14 +276,30 @@ export function renderReportPdf(model) {
   const third = contentW / 3;
   let leftH = 0;
   let rightH = 0;
-  setFont(true, 11);
-  doc.text(model.customer.name ?? '', left, headTop, { width: third * 1.05 });
-  leftH = doc.y - headTop;
-  if (model.customer.address) {
-    setFont(false, F_TEXT);
-    doc.text(model.customer.address, left, doc.y + 1, { width: third * 1.05 });
-    leftH = doc.y - headTop;
+  // Links: Baustelle groß (Name und Adresse), Kunde klein darunter. Gleiche Adresse nur einmal.
+  const headW = third * 1.05;
+  const norm = (a) => String(a ?? '').toLowerCase().replace(/[^a-z0-9äöüß]/g, '');
+  const sites = model.sites ?? [];
+  const shown = new Set();
+  let hy = headTop;
+  const put = (text, bold, size, gap = 0) => { setFont(bold, size); doc.text(text, left, hy + gap, { width: headW }); hy = doc.y; };
+  if (o.head_site && sites.length) {
+    if (sites.length <= 3) {
+      sites.forEach((st, i) => {
+        put(st.name, true, 12, i ? 4 : 0);
+        if (st.address && norm(st.address) !== norm(st.name)) { put(st.address, false, F_TEXT, 1); shown.add(norm(st.address)); }
+        else if (st.address) shown.add(norm(st.address));
+      });
+    } else {
+      put(`${sites.length} Baustellen, siehe Tabelle`, true, 12);
+    }
   }
+  if (o.head_customer) {
+    const small = o.head_site && sites.length;
+    put(small ? `Kunde: ${model.customer.name ?? ''}` : model.customer.name ?? '', !small, small ? 8.5 : 11, small ? 6 : 0);
+    if (model.customer.address && !shown.has(norm(model.customer.address))) put(model.customer.address, false, small ? 8 : F_TEXT, 1);
+  }
+  leftH = hy - headTop;
   setFont(false, F_TEXT);
   const issuerText = [model.issuer.name, model.issuer.email, model.sn ? `Zettel ${model.sn}` : null, model.invoiceNo ? `Stundennachweis zu Rechnung ${model.invoiceNo}` : null].filter(Boolean).join('\n');
   if (issuerText) {
@@ -322,6 +354,7 @@ export function renderReportPdf(model) {
   const valueText = (col, p) => {
     switch (col.key) {
       case 'name': return p.name;
+      case 'site': return p.site ?? '';
       case 'von': return p.von;
       case 'bis': return p.bis;
       case 'pause': return fmtH(p.pause);
@@ -332,7 +365,7 @@ export function renderReportPdf(model) {
       default: return '';
     }
   };
-  const alignOf = (col) => (col.key === 'name' || col.key === 'note' ? 'left' : col.key === 'von' || col.key === 'bis' ? 'center' : 'right');
+  const alignOf = (col) => (col.key === 'name' || col.key === 'site' || col.key === 'note' ? 'left' : col.key === 'von' || col.key === 'bis' ? 'center' : 'right');
 
   // Höhe eines Tagesblocks: so hoch wie die Namen oder die Notiz.
   const blockHeight = (persons, noteLines) => Math.max(persons.length * P_LINE, noteLines.length * N_LINE, P_LINE) + 2 * PAD;
@@ -350,7 +383,7 @@ export function renderReportPdf(model) {
         if (col.key === 'amount') return [{ text: fmtEur(0), align: 'right', dy: PAD }];
         return [];
       }
-      return persons.map((p, i) => ({ text: valueText(col, p), align: alignOf(col), fit: col.key === 'name', dy: PAD + i * P_LINE }));
+      return persons.map((p, i) => ({ text: valueText(col, p), align: alignOf(col), fit: col.key === 'name' || col.key === 'site', dy: PAD + i * P_LINE }));
     });
     y += blockH;
   };
@@ -401,8 +434,9 @@ export function renderReportPdf(model) {
       if (col.key === 'amount') return [{ text: fmtEur(model.totals.betrag), bold: true, align: 'right', dy: PAD }];
       return [];
     });
-    // „Gesamtsumme“ steht über Datum und Arbeitskraft hinweg.
-    const labelW = dateCol.w + (nameCol?.w ?? 0);
+    // „Gesamtsumme“ steht über Datum und Arbeitskraft (und Baustelle) hinweg.
+    const siteCol = cols.find((col) => col.key === 'site');
+    const labelW = dateCol.w + (nameCol?.w ?? 0) + (siteCol?.w ?? 0);
     cell({ x: left, w: labelW }, y, h, '#FFFFFF', [{ text: 'Gesamtsumme', bold: true, dy: PAD }]);
     y += h;
   }
@@ -410,37 +444,45 @@ export function renderReportPdf(model) {
   // --- Anfahrten (Fahrzeit und Kilometer, hin und zurück) ---
   if (model.travel && model.travel.days.length) {
     const t = model.travel;
+    const tMulti = (model.sites?.length ?? 0) > 1;
     const tcols = [
-      { title: 'Datum', w: dateW }, { title: 'Personen', w: 0 }, { title: 'Fahrzeit je Person', w: 0 }, { title: 'Kilometer', w: 0 }, { title: 'Fahrzeit-Betrag', w: 0 }, { title: 'Km-Betrag', w: 0 },
+      { title: 'Datum', w: dateW }, ...(tMulti ? [{ title: 'Baustelle', w: 0, wt: 1.8 }] : []), { title: 'Personen', w: 0 }, { title: 'Fahrzeit je Person', w: 0 }, { title: 'Kilometer', w: 0 }, { title: 'Fahrzeit-Betrag', w: 0 }, { title: 'Km-Betrag', w: 0 },
     ];
-    const rest = (contentW - dateW) / 5;
+    const weightSum = tcols.reduce((a, c) => a + (c.w ? 0 : c.wt ?? 1), 0);
     let tx = left;
-    for (const c of tcols) { if (!c.w) c.w = rest; c.x = tx; tx += c.w; }
+    for (const c of tcols) { if (!c.w) c.w = ((contentW - dateW) * (c.wt ?? 1)) / weightSum; c.x = tx; tx += c.w; }
     const rowH = P_LINE + 2 * PAD;
     const mins = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')} h`;
     const kmTxt = (n) => `${numFmt.format(n)} km`;
     if (y + 3 * rowH + 24 > limit) { doc.addPage(); y = 36; }
     y += 14;
     setFont(true, 10);
-    doc.text(`Anfahrt (hin und zurück, von der Firma bis ${model.customer.name ?? 'zum Kunden'})`, left, y, { lineBreak: false });
-    y += 14;
+    // Kurz und mit Umbruch, damit nichts über den Rand läuft.
+    doc.text(`Anfahrt hin und zurück: Firma – ${t.destination ?? model.customer.name ?? 'Kunde'}`, left, y, { width: contentW });
+    y = doc.y + 2;
     setFont(false, 8);
-    doc.fillColor('#444444').text(`Fahrzeit für jede Person, Kilometer einmal (ein Fahrzeug), ${fmtEur(t.kmRate)} pro Kilometer.`, left, y, { lineBreak: false });
-    y += 12;
+    doc.fillColor('#444444').text(`Fahrzeit für jede Person, Kilometer einmal (ein Fahrzeug), ${fmtEur(t.kmRate)} pro Kilometer.`, left, y, { width: contentW });
+    y = doc.y + 2;
+    for (const w of t.warnings ?? []) {
+      setFont(true, 8);
+      doc.fillColor('#B00020').text(w, left, y, { width: contentW });
+      y = doc.y + 2;
+    }
+    y += 2;
     const drawT = (cells, fill, bold, align) => {
-      tcols.forEach((c, i) => cell(c, y, rowH, fill, [{ text: cells[i], bold, align: i === 0 ? 'left' : align, size: i === 0 || align === 'center' ? undefined : undefined, dy: PAD, fit: true }]));
+      tcols.forEach((c, i) => cell(c, y, rowH, fill, [{ text: cells[i], bold, align: i === 0 || (c.title === 'Baustelle' && align !== 'center') ? 'left' : align, dy: PAD, fit: true }]));
       y += rowH;
     };
     drawT(tcols.map((c) => c.title), '#DCDCDC', true, 'center');
     for (const d of t.days) {
       if (y + rowH > limit) { doc.addPage(); y = 36; drawT(tcols.map((c) => c.title), '#DCDCDC', true, 'center'); }
-      drawT([d.label, String(d.persons), mins(d.minutes), kmTxt(d.km), fmtEur(d.timeAmount), fmtEur(d.kmAmount)], o.weekend_color && d.weekday >= 5 ? '#F9D6DC' : '#FFFFFF', false, 'right');
+      drawT([d.label, ...(tMulti ? [d.site ?? ''] : []), String(d.persons), mins(d.minutes), kmTxt(d.km), fmtEur(d.timeAmount), fmtEur(d.kmAmount)], o.weekend_color && d.weekday >= 5 ? '#F9D6DC' : '#FFFFFF', false, 'right');
     }
     if (y + 2 * rowH > limit) { doc.addPage(); y = 36; }
-    drawT(['Anfahrt gesamt', '', mins(t.totals.personMinutes), kmTxt(t.totals.km), fmtEur(t.totals.timeAmount), fmtEur(t.totals.kmAmount)], '#FFFFFF', true, 'right');
+    drawT(['Anfahrt gesamt', ...(tMulti ? [''] : []), '', mins(t.totals.personMinutes), kmTxt(t.totals.km), fmtEur(t.totals.timeAmount), fmtEur(t.totals.kmAmount)], '#FFFFFF', true, 'right');
     // Gesamtsumme mit Anfahrt
     const grand = Math.round((model.totals.betrag + t.totals.timeAmount + t.totals.kmAmount) * 100) / 100;
-    const gw = tcols[4].w + tcols[5].w;
+    const gw = tcols[tcols.length - 2].w + tcols[tcols.length - 1].w;
     cell({ x: left, w: contentW - gw }, y, rowH, '#FFFFFF', [{ text: 'Gesamtsumme mit Anfahrt (netto)', bold: true, dy: PAD }]);
     cell({ x: left + contentW - gw, w: gw }, y, rowH, '#FFFFFF', [{ text: fmtEur(grand), bold: true, align: 'right', dy: PAD }]);
     y += rowH;

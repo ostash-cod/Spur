@@ -31,6 +31,9 @@ export async function buildCustomerReport(db, b, extra = {}) {
       '';
     const company = getSettings(db).company ?? {};
     const { segments, breaks } = loadCustomerSegments(db, customer.id, b.from, b.to);
+    // Baustellen, an denen im Zeitraum gearbeitet wurde (für Kopf, Spalte „Baustelle“ und Anfahrt).
+    const siteIds = [...new Set(segments.filter((x) => x.siteId != null).map((x) => x.siteId))];
+    const siteRows = siteIds.map((id) => db.prepare('SELECT id, name, address, lat, lng FROM sites WHERE id = ?').get(id)).filter(Boolean);
     const notes = {};
     const noteRows = db
       .prepare(
@@ -50,25 +53,64 @@ export async function buildCustomerReport(db, b, extra = {}) {
       from: b.from,
       to: b.to,
       options,
+      sites: siteRows.map((x) => ({ id: x.id, name: x.name, address: x.address ?? '' })),
     });
-    // Anfahrt: pro Arbeitstag eine Fahrt Firma → Kunde → Firma. Fahrzeit nach Google (zum Stundensatz), Kilometer mit 0,50 € pro km.
+    // Nur Baustellen, die im Bericht wirklich vorkommen (Tage im Zeitraum).
+    const used = new Set(model.rows.flatMap((r) => r.siteIds));
+    model.sites = model.sites.filter((x) => used.has(x.id));
+    // Anfahrt: pro Arbeitstag Firma → Baustelle(n) des Tages → Firma. Fahrzeit nach Google (zum Stundensatz), Kilometer mit 0,50 € pro km.
+    // Ziel einer Baustelle: zuerst ihre Position, dann ihre Adresse, zuletzt die Adresse des Kunden (mit Warnung im Bericht).
+    // Die Strecken merkt sich Spur unter „von – nach“. Ändert sich Position oder Adresse, ändert sich das Ziel und Google wird neu gefragt.
     if (options.travel && !extra.dryRun) {
-      if (!address) return fail(400, 'Für die Anfahrt fehlt die Adresse des Kunden oder seiner Baustelle. Bitte bei „Kunden und Projekte“ eintragen.');
       if (rate == null) return fail(400, 'Für die Anfahrt braucht der Kunde einen Stundensatz.');
       const origin = company.address || 'Keltenstraße 31, 82343 Pöcking';
-      let one;
-      try { one = await legFull(db, origin, address); } catch (e) { return fail(400, `Anfahrt: ${e.message}`); }
-      const minutes = one.minutes * 2;
-      const km = Math.round(one.km * 2 * 10) / 10;
+      const warnings = [];
+      const destOf = (site) => {
+        if (site && site.lat != null && site.lng != null) return `${site.lat},${site.lng}`;
+        if (site?.address) return site.address;
+        if (customer.address) {
+          const w = `Achtung: Für „${site?.name ?? 'die Baustelle'}“ fehlen Position und Adresse. Die Anfahrt ist bis zur Adresse des Kunden gerechnet.`;
+          if (!warnings.includes(w)) warnings.push(w);
+          return customer.address;
+        }
+        return null;
+      };
+      const siteById = new Map(siteRows.map((x) => [x.id, x]));
+      // Ohne Kundennamen, wie in der Stundentabelle („Pauliweg 1, Feldhütter“ → „Pauliweg 1“).
+      const shortSite = (n) => { const parts = String(n).split(/\s*,\s*/); return parts.length > 1 ? parts.filter((x) => x.toLowerCase() !== String(customer.name).toLowerCase()).join(', ') || n : n; };
       const skip = new Set(Array.isArray(options.travel_skip) ? options.travel_skip.filter((d) => isDateKey(d)) : []);
-      const days = model.rows.filter((r) => r.persons.length && !skip.has(r.date)).map((r) => ({
-        label: r.label, weekday: r.weekday, persons: r.persons.length, minutes, km,
-        // Fahrzeit zählt für jede Person (alle fahren hin und zurück), die Kilometer nur einmal (ein Transporter).
-        timeAmount: Math.round((minutes / 60) * rate * r.persons.length * 100) / 100,
-        kmAmount: Math.round(km * KM_RATE * 100) / 100,
-      }));
+      const days = [];
+      for (const r of model.rows) {
+        if (!r.persons.length || skip.has(r.date)) continue;
+        const stations = r.siteIds.map((id) => siteById.get(id)).filter(Boolean);
+        if (!stations.length) stations.push(null); // Arbeit ohne Baustelle: Kundenadresse
+        const targets = stations.map(destOf);
+        if (targets.some((t) => !t)) return fail(400, 'Für die Anfahrt fehlt bei einer Baustelle die Position oder Adresse (und beim Kunden die Adresse). Bitte bei „Kunden und Projekte“ eintragen.');
+        let minutes = 0;
+        let kmSum = 0;
+        try {
+          if (targets.length === 1) {
+            // Eine Baustelle: einfache Strecke mal zwei (hin und zurück).
+            const one = await legFull(db, origin, targets[0]);
+            minutes = one.minutes * 2;
+            kmSum = one.km * 2;
+          } else {
+            let prev = origin;
+            for (const t of [...targets, origin]) { const l = await legFull(db, prev, t); minutes += l.minutes; kmSum += l.km; prev = t; }
+          }
+        } catch (e) { return fail(400, `Anfahrt: ${e.message}`); }
+        const km = Math.round(kmSum * 10) / 10;
+        days.push({
+          label: r.label, weekday: r.weekday, persons: r.persons.length, minutes, km,
+          site: stations.map((x) => (x ? shortSite(x.name) : customer.name)).join(' / '),
+          // Fahrzeit zählt für jede Person (alle fahren hin und zurück), die Kilometer nur einmal (ein Transporter).
+          timeAmount: Math.round((minutes / 60) * rate * r.persons.length * 100) / 100,
+          kmAmount: Math.round(km * KM_RATE * 100) / 100,
+        });
+      }
       const sum = (k) => Math.round(days.reduce((a, d) => a + d[k], 0) * 100) / 100;
-      model.travel = { origin, destination: address, kmRate: KM_RATE, days, totals: { personMinutes: days.reduce((a, d) => a + d.minutes * d.persons, 0), km: sum('km'), timeAmount: sum('timeAmount'), kmAmount: sum('kmAmount') } };
+      const destination = model.sites.length === 1 ? model.sites[0].name : model.sites.length > 1 ? 'Baustellen' : customer.name;
+      model.travel = { origin, destination, warnings, kmRate: KM_RATE, days, totals: { personMinutes: days.reduce((a, d) => a + d.minutes * d.persons, 0), km: sum('km'), timeAmount: sum('timeAmount'), kmAmount: sum('kmAmount') } };
     }
     if (extra.dryRun) return { model, customer };
     Object.assign(model, extra);

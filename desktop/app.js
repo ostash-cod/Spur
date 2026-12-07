@@ -266,7 +266,7 @@ async function berichte(main) {
     ['names', 'Namen'], ['times', 'Von und Bis'], ['pause', 'Pause'], ['brutto', 'Brutto'], ['netto', 'Netto'],
     ['rate', 'Satz (in der Tabelle)'], ['amount', 'Betrag'], ['note', 'Notiz'],
   ];
-  const DEFAULTS = { cols: { names: true, times: true, pause: true, brutto: true, netto: true, rate: false, amount: true, note: true }, rate_head: true, totals: true, zero_days: false, weekend_color: true, travel: false, round_minutes: 5 };
+  const DEFAULTS = { cols: { names: true, times: true, pause: true, brutto: true, netto: true, rate: false, amount: true, note: true }, rate_head: true, totals: true, zero_days: false, weekend_color: true, travel: false, head_customer: true, head_site: true, round_minutes: 5 };
 
   // Der Kunde ist beim Öffnen leer: so fällt sofort auf, wenn noch keiner (oder der falsche) gewählt ist.
   const customerSel = h('select', { id: 'rb-kunde' }, h('option', { value: '' }, '– Bitte Kunde wählen –'), customers.map((c) => h('option', { value: c.id }, c.name)));
@@ -284,6 +284,8 @@ async function berichte(main) {
   };
   const colBoxes = COLS.map(([k, label]) => checkBox(`col-${k}`, label, DEFAULTS.cols[k]));
   const otherBoxes = [
+    checkBox('head_site', 'Baustelle im Kopf (groß)', DEFAULTS.head_site),
+    checkBox('head_customer', 'Kunde im Kopf (klein)', DEFAULTS.head_customer),
     checkBox('rate_head', 'Stundensatz einmal im Kopf', DEFAULTS.rate_head),
     checkBox('totals', 'Gesamtsumme', DEFAULTS.totals),
     checkBox('zero_days', 'Tage ohne Arbeit zeigen', DEFAULTS.zero_days),
@@ -349,11 +351,15 @@ async function berichte(main) {
     zero_days: checks.zero_days.checked,
     weekend_color: checks.weekend_color.checked,
     travel: checks.travel.checked,
+    head_customer: checks.head_customer.checked,
+    head_site: checks.head_site.checked,
     round_minutes: Number(roundSel.value),
   });
   const applyOptions = (o) => {
     for (const [k] of COLS) checks[`col-${k}`].checked = !!o.cols?.[k];
     for (const k of ['rate_head', 'totals', 'zero_days', 'weekend_color', 'travel']) checks[k].checked = !!o[k];
+    // Ältere gemerkte Einstellungen kennen die Kopf-Haken noch nicht: dann gilt „an“.
+    for (const k of ['head_customer', 'head_site']) checks[k].checked = o[k] === undefined ? true : !!o[k];
     roundSel.value = String(o.round_minutes ?? DEFAULTS.round_minutes);
   };
   // Einstellungen pro Kunde als Vorlage (in diesem Browser gespeichert)

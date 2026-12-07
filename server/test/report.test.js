@@ -178,3 +178,97 @@ test('Route: Anfahrt mitberechnen (Fahrzeit mal Stundensatz, Kilometer mal 0,50)
     assert.equal(rows[0].km, 21); assert.equal(rows[0].minutes, 20);
   } finally { globalThis.fetch = real; }
 });
+
+// --- Anfahrt zur Baustelle (Fehler Pauliweg: es wurde bis zur Kundenadresse in Augsburg gerechnet) ---
+async function pauliSetup() {
+  const { db, worker } = await setup();
+  const cust = Number(db.prepare("INSERT INTO customers (name, address, hourly_rate) VALUES ('Feldhütter', 'Musterweg 5, 86150 Augsburg', 60)").run().lastInsertRowid);
+  const site = Number(db.prepare("INSERT INTO sites (customer_id, name, address, lat, lng, color) VALUES (?, 'Pauliweg 1, Feldhütter', 'Pauliweg 1, 82327 Tutzing', 47.913513, 11.275352, '#2E9E4F')").run(cust).lastInsertRowid);
+  let n = 0;
+  const work = (siteId, d, a, b) => {
+    n += 1;
+    const day = db.prepare('INSERT INTO days (user_id, client_id, started_at, ended_at) VALUES (?, ?, ?, ?)').run(worker.id, `pauli-day-${n}`, T(d, a), T(d, b));
+    db.prepare("INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at) VALUES (?, ?, ?, 'work', ?, ?)").run(Number(day.lastInsertRowid), `pauli-seg-${n}`, siteId, T(d, a), T(d, b));
+  };
+  work(site, '2026-10-13', '07:30', '16:00');
+  work(site, '2026-10-14', '07:30', '15:00');
+  db.prepare("INSERT OR REPLACE INTO secrets (name, value) VALUES ('google_maps_key', ?)").run('K'.repeat(39));
+  return { db, cust, site, work };
+}
+// Google ersetzen: merkt sich die gefragten Ziele, antwortet mit 10 km und 15 Minuten (einfache Strecke).
+async function withGoogle(fn) {
+  const asked = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const d = body.destination.location?.latLng ?? body.destination.address;
+    asked.push(typeof d === 'string' ? d : `${d.latitude},${d.longitude}`);
+    return { ok: true, status: 200, json: async () => ({ routes: [{ distanceMeters: 10000, duration: '900s' }] }) };
+  };
+  try { return { asked, result: await fn() }; } finally { globalThis.fetch = real; }
+}
+const pauliBody = (cust, options = {}) => ({ customer_id: cust, type: 'range', from: '2026-10-13', to: '2026-10-14', options: { travel: true, ...options } });
+
+test('Anfahrt Pauliweg: Ziel ist die Position der Baustelle, nicht die Kundenadresse; 20 km und 0:30 h je Tag', async () => {
+  const { buildCustomerReport } = await import('../src/report-routes.js');
+  const { db, cust } = await pauliSetup();
+  const { asked, result } = await withGoogle(() => buildCustomerReport(db, pauliBody(cust)));
+  assert.equal(result.error, undefined, result.error);
+  assert.deepEqual([...new Set(asked)], ['47.913513,11.275352'], 'Google wird mit der Position der Baustelle gefragt');
+  const t = result.model.travel;
+  assert.equal(t.days.length, 2);
+  for (const d of t.days) { assert.equal(d.km, 20); assert.equal(d.minutes, 30); assert.equal(d.site, 'Pauliweg 1'); }
+  assert.deepEqual(t.warnings, []);
+  assert.equal(t.destination, 'Pauliweg 1, Feldhütter');
+  // Kopf: Baustelle im Modell, Dateiname mit der Baustelle statt Augsburg
+  assert.deepEqual(result.model.sites.map((x) => x.name), ['Pauliweg 1, Feldhütter']);
+  assert.equal(result.name, 'Feldhütter, Pauliweg 1, 13.10. bis 14.10.2026');
+  assert.equal(result.pdf.subarray(0, 5).toString(), '%PDF-');
+  assert.equal(result.model.options.head_site, true);
+  assert.equal(result.model.options.head_customer, true);
+});
+
+test('Anfahrt: ohne Position die Adresse der Baustelle, ohne beides die Kundenadresse mit Warnung', async () => {
+  const { buildCustomerReport } = await import('../src/report-routes.js');
+  const { db, cust, site } = await pauliSetup();
+  db.prepare('UPDATE sites SET lat = NULL, lng = NULL WHERE id = ?').run(site);
+  let r = await withGoogle(() => buildCustomerReport(db, pauliBody(cust)));
+  assert.deepEqual([...new Set(r.asked)], ['Pauliweg 1, 82327 Tutzing']);
+  assert.deepEqual(r.result.model.travel.warnings, []);
+  db.prepare("UPDATE sites SET address = NULL WHERE id = ?").run(site);
+  r = await withGoogle(() => buildCustomerReport(db, pauliBody(cust)));
+  assert.deepEqual([...new Set(r.asked)], ['Musterweg 5, 86150 Augsburg']);
+  assert.equal(r.result.model.travel.warnings.length, 1);
+  assert.match(r.result.model.travel.warnings[0], /Adresse des Kunden/);
+});
+
+test('Anfahrt: neue Position der Baustelle wird neu gerechnet, gleiche Position aus dem Speicher', async () => {
+  const { buildCustomerReport } = await import('../src/report-routes.js');
+  const { db, cust, site } = await pauliSetup();
+  let r = await withGoogle(() => buildCustomerReport(db, pauliBody(cust)));
+  assert.equal(r.asked.length, 1, 'beide Tage gleiche Strecke: Google nur einmal');
+  r = await withGoogle(() => buildCustomerReport(db, pauliBody(cust)));
+  assert.equal(r.asked.length, 0, 'zweiter Bericht: aus dem Speicher');
+  db.prepare('UPDATE sites SET lat = 47.9137, lng = 11.2760 WHERE id = ?').run(site);
+  r = await withGoogle(() => buildCustomerReport(db, pauliBody(cust)));
+  assert.deepEqual(r.asked, ['47.9137,11.276'], 'neue Position: Google wird neu gefragt');
+});
+
+test('Zwei Baustellen im Zeitraum: Spalte Baustelle, Anfahrt Firma → A → B → Firma', async () => {
+  const { buildCustomerReport } = await import('../src/report-routes.js');
+  const { db, cust, work } = await pauliSetup();
+  const site2 = Number(db.prepare("INSERT INTO sites (customer_id, name, address, lat, lng, color) VALUES (?, 'Seestraße 3', 'Seestraße 3, 82327 Tutzing', 47.9, 11.28, '#1E88E5')").run(cust).lastInsertRowid);
+  work(site2, '2026-10-14', '15:30', '17:00');
+  const { asked, result } = await withGoogle(() => buildCustomerReport(db, pauliBody(cust)));
+  assert.equal(result.error, undefined, result.error);
+  assert.deepEqual(result.model.sites.map((x) => x.name), ['Pauliweg 1, Feldhütter', 'Seestraße 3']);
+  const [d13, d14] = result.model.travel.days;
+  assert.equal(d13.site, 'Pauliweg 1');
+  assert.equal(d14.site, 'Pauliweg 1 / Seestraße 3');
+  assert.equal(d14.km, 30, 'drei Teilstrecken zu je 10 km');
+  assert.ok(asked.includes('47.9,11.28'));
+  const p14 = result.model.rows.find((x) => x.date === '2026-10-14').persons[0];
+  assert.equal(p14.site, 'Pauliweg 1 / Seestraße 3');
+  assert.equal(result.model.travel.destination, 'Baustellen');
+  assert.equal(result.pdf.subarray(0, 5).toString(), '%PDF-');
+});

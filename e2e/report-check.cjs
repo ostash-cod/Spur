@@ -57,6 +57,9 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   await page.fill('#rb-von', '2026-05-26'); await page.fill('#rb-bis', '2026-05-31');
   const [res] = await Promise.all([page.waitForResponse((r) => r.url().includes('/api/reports/customer')), page.click('text=Vorschau')]);
   ok(res.status() === 200 && res.headers()['content-type'] === 'application/pdf', 'Vorschau liefert ein PDF');
+  const sent = JSON.parse(res.request().postData()).options;
+  ok(sent.head_site === true && sent.head_customer === true, 'Kopf: Baustelle und Kunde standardmäßig an');
+  ok(await page.isVisible('label:has-text("Baustelle im Kopf") input') && await page.isVisible('label:has-text("Kunde im Kopf") input'), 'Haken „Baustelle im Kopf“ und „Kunde im Kopf“ sichtbar');
   await page.waitForFunction(() => document.querySelector('iframe').src.startsWith('blob:'));
   ok(true, 'Vorschau-Fenster zeigt das PDF');
   // Haken ändern, während die Vorschau offen ist: sie lädt sich von selbst neu.
