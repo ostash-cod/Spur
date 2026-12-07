@@ -1555,17 +1555,19 @@ function buildBlocks(day, siteById) {
     .sort((a, b) => a.started_at - b.started_at)
     .map((s) => ({ ...s, ended_at: s.ended_at ?? end }));
   const out = [];
+  // Aus Clockodo übernommene Tage kennen keine Fahrten: Lücken heißen dort „nicht erfasst“.
+  const imported = String(day.client_id ?? '').startsWith('clk-');
   let cursor = day.started_at;
   for (const s of segs) {
     if (s.started_at - cursor >= MIN_TRAVEL_MS) {
-      out.push({ type: 'travel', label: out.length === 0 ? 'Anfahrt' : 'Fahrt', start: cursor, end: s.started_at });
+      out.push(imported ? { type: 'travel', gap: true, label: 'nicht erfasst', start: cursor, end: s.started_at } : { type: 'travel', label: out.length === 0 ? 'Anfahrt' : 'Fahrt', start: cursor, end: s.started_at });
     }
     const start = Math.max(s.started_at, cursor);
     out.push({ type: 'site', seg: s, site: s.site_id != null ? siteById.get(s.site_id) : null, start, end: Math.max(start, s.ended_at) });
     cursor = Math.max(cursor, s.ended_at);
   }
   if (end - cursor >= MIN_TRAVEL_MS) {
-    out.push({ type: 'travel', label: !segs.length ? 'Unterwegs' : day.ended_at ? 'Heimfahrt' : 'Unterwegs', start: cursor, end });
+    out.push(imported ? { type: 'travel', gap: true, label: 'nicht erfasst', start: cursor, end } : { type: 'travel', label: !segs.length ? 'Unterwegs' : day.ended_at ? 'Heimfahrt' : 'Unterwegs', start: cursor, end });
   }
   assignTrips(out, day.trip_marks ?? [], siteById);
   return out;
@@ -1575,7 +1577,7 @@ function buildBlocks(day, siteById) {
 // Fährt man von Baustelle X weg und kommt zu X zurück, ist das automatisch eine Materialfahrt für X (Streifen in der Farbe von X).
 // Der Chef kann pro Gruppe ändern: normale Fahrt, oder Materialfahrt für eine andere Baustelle.
 const isHaendlerBlock = (b) => b.type === 'site' && b.site?.kind === 'haendler';
-const isRunBlock = (b) => b.type === 'travel' || isHaendlerBlock(b);
+const isRunBlock = (b) => (b.type === 'travel' && !b.gap) || isHaendlerBlock(b);
 function assignTrips(blocks, marks, siteById) {
   let i = 0;
   while (i < blocks.length) {
@@ -1611,7 +1613,7 @@ function assignTrips(blocks, marks, siteById) {
 
 // Gemeinsame Fenster für Wochen- und Tagesansicht: Block anklicken, bearbeiten, teilen, löschen.
 function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inDay = false }) {
-  const blockName = (b) => (b.type === 'travel' ? (b.isPrivate ? 'Privatfahrt' : b.label) : b.seg.kind === 'break' ? 'Pause' : b.seg.kind === 'private' ? 'Privat' : b.site?.name ?? 'Ohne Baustelle');
+  const blockName = (b) => (b.type === 'travel' ? (b.gap ? 'nicht erfasst' : b.isPrivate ? 'Privatfahrt' : b.label) : b.seg.kind === 'break' ? 'Pause' : b.seg.kind === 'private' ? 'Privat' : b.site?.name ?? 'Ohne Baustelle');
   const hm = (ms) => { const x = new Date(ms); return `${pad2(x.getHours())}:${pad2(x.getMinutes())}`; };
   const atTime = (d, v) => { const [H, M] = v.split(':').map(Number); return new Date(d.getFullYear(), d.getMonth(), d.getDate(), H, M).getTime(); };
 
@@ -1642,7 +1644,8 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
         b.type === 'travel' && b.trip ? iconBtn('Fahrt ändern', () => { d.close(); tripDialog(b.day, b.trip, sites); }, { class: 'primary' }) : null,
         inDay ? null : h('a', { href: `#/mitarbeiter/${user.id}/${pd.key}`, onclick: () => d.close() }, 'Tagesansicht öffnen'),
       ),
-      b.type === 'travel' ? h('p', { class: 'hint', style: 'margin-top:10px' }, 'Eine Fahrt ist die Zeit zwischen zwei Orten. Sie wird kürzer oder länger, wenn du die Abschnitte davor oder danach änderst.') : null,
+      b.gap ? h('p', { class: 'hint', style: 'margin-top:10px' }, 'Dieser Tag ist aus Clockodo übernommen. Clockodo kennt keine Fahrten, deshalb ist die Zeit dazwischen nicht erfasst und zählt nicht.') : null,
+      b.type === 'travel' && !b.gap ? h('p', { class: 'hint', style: 'margin-top:10px' }, 'Eine Fahrt ist die Zeit zwischen zwei Orten. Sie wird kürzer oder länger, wenn du die Abschnitte davor oder danach änderst.') : null,
     );
     if (nPhotos) {
       const blockPhotos = photosFor(b);
@@ -1804,7 +1807,9 @@ function timelineView(day, siteById, onTrip, onVisit, onBlock) {
     const stripeStyle = stripe ? `background:repeating-linear-gradient(135deg,#F5C400 0 12px,${stripe.color} 12px 24px);color:#1B1C1E;` : '';
     const tripNote = b.isPrivate ? ' · Privatfahrt' : stripe ? ` · ${b.stripeNote}` : '';
     const clickable = onTrip && b.trip ? { class: 'clickable', title: 'Klicken: Fahrt ändern', onclick: () => onTrip(b.trip) } : {};
-    if (b.type === 'travel') {
+    if (b.gap) {
+      box.append(h('div', { class: 'block travel', title: 'Aus Clockodo übernommen: hier ist nichts erfasst', style: `top:${top}px;height:${height}px;background:repeating-linear-gradient(135deg,#E4E6E9 0 8px,#F2F3F4 8px 16px);color:#5A5F66` }, h('div', {}, h('strong', {}, `nicht erfasst · ${dur}`))));
+    } else if (b.type === 'travel') {
       box.append(
         h('div', { ...clickable, class: `block travel${stripe ? ' striped' : ''}${clickable.class ? ' clickable' : ''}`, style: `top:${top}px;height:${height}px;${priv || stripeStyle}` }, vanIcon(), h('div', {}, h('strong', { class: stripe ? 'on-stripe' : '' }, `${b.label} · ${dur}${tripNote}`), height >= 44 ? h('div', { class: `small${stripe ? ' on-stripe' : ''}` }, times) : null)),
       );
@@ -2663,7 +2668,7 @@ async function woche(main, userArg, dateStr, custArg) {
     const blocks = list.flatMap((x) => buildBlocks(x, siteById).map((b) => ({ ...b, day: x })));
     const work = list.reduce((a, x) => a + ((x.ended_at ?? Date.now()) - x.started_at), 0)
       - blocks.filter((b) => b.type === 'site' && (b.seg.kind === 'break' || b.seg.kind === 'private')).reduce((a, b) => a + (b.end - b.start), 0)
-      - blocks.filter((b) => b.isPrivate).reduce((a, b) => a + (b.end - b.start), 0);
+      - blocks.filter((b) => b.isPrivate || b.gap).reduce((a, b) => a + (b.end - b.start), 0); // „nicht erfasst“ zählt nicht
     const money = blocks.filter(billableBlock).reduce((a, b) => a + ((b.end - b.start) / 3600000) * (rateOf(b.site) ?? 0), 0);
     const submitted = sheets.some((sh) => sh.date === key);
     return { d, key, list, blocks, work: Math.max(0, work), money, submitted,
@@ -2701,7 +2706,11 @@ async function woche(main, userArg, dateStr, custArg) {
     const height = Math.max(18, Math.round(((b.end - b.start) / 60000) * WEEK_PX_PER_MIN) - 2);
     const dur = fmtH(b.end - b.start);
     let bg, fg = '#1B1C1E', title, sub = '';
-    if (b.type === 'travel') {
+    if (b.gap) {
+      title = 'nicht erfasst';
+      bg = 'repeating-linear-gradient(135deg,#E4E6E9 0 8px,#F2F3F4 8px 16px)';
+      fg = '#5A5F66';
+    } else if (b.type === 'travel') {
       title = b.isPrivate ? 'Privatfahrt' : b.label;
       sub = b.stripeNote ?? '';
       bg = b.isPrivate ? '#B8BCC2' : b.stripeTarget ? `repeating-linear-gradient(135deg,#F5C400 0 10px,${b.stripeTarget.color} 10px 20px)` : '#F5C400';
@@ -3202,9 +3211,77 @@ async function einstellungen(main) {
     mapsResult,
   );
   loadMaps();
-  main.replaceChildren(h('h1', {}, 'Einstellungen'), h('p', { class: 'sub' }, 'Firma, Standorte, Pausenregel und Sätze.'), form, backupCard, mapsCard, agentCard);
+  main.replaceChildren(h('h1', {}, 'Einstellungen'), h('p', { class: 'sub' }, 'Firma, Standorte, Pausenregel und Sätze.'), form, backupCard, mapsCard, agentCard, clockodoCard());
   watchPair($('firma-lat'), $('firma-lng'), sayStatus);
   watchPair($('lager-lat'), $('lager-lng'), sayStatus);
+}
+
+// --- Aus Clockodo übernehmen: CSV- oder Excel-Export wird zu Balken (Abschnitte) mit Notizen ---
+function clockodoCard() {
+  const status = h('p', { class: 'hint', role: 'status' });
+  const preview = h('div', {});
+  const fileIn = h('input', { type: 'file', id: 'clk-datei', accept: '.csv,.xlsx,text/csv', style: 'max-width:none' });
+  const toB64 = (buf) => { let bin = ''; const bytes = new Uint8Array(buf); for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(bin); };
+  const read = async (file) => {
+    preview.replaceChildren();
+    status.className = 'hint';
+    status.textContent = 'Liest die Datei …';
+    try {
+      const r = await api('/import/clockodo/preview', { method: 'POST', body: { name: file.name, data: toB64(await file.arrayBuffer()) } });
+      status.textContent = '';
+      showPreview(r);
+    } catch (ex) {
+      status.className = 'error';
+      status.textContent = ex.message;
+    }
+  };
+  fileIn.addEventListener('change', () => fileIn.files[0] && read(fileIn.files[0]));
+  const showPreview = (r) => {
+    const userSel = (name) => h('select', { 'data-name': name, style: 'width:auto' }, h('option', { value: '' }, '– wählen –'), ...r.users.map((u) => h('option', { value: u.id, selected: u.id === r.names[name] }, u.name)));
+    const siteSel = (cust) => h('select', { 'data-cust': cust, style: 'width:auto' }, h('option', { value: '' }, '– Baustelle wählen –'), ...r.sites.map((x) => h('option', { value: x.id, selected: x.id === r.customers[cust] }, `${x.name}${x.customer_name ? ' · ' + x.customer_name : ''}`)));
+    const nameSels = Object.keys(r.names).map(userSel);
+    const custSels = Object.keys(r.customers).map(siteSel);
+    const hours = r.entries.reduce((a, e) => { const [h1, m1] = e.start.split(':').map(Number); const [h2, m2] = e.end.split(':').map(Number); return a + (h2 * 60 + m2 - h1 * 60 - m1); }, 0) / 60;
+    const fmtD = (d) => d.split('-').reverse().join('.');
+    preview.replaceChildren(
+      h('p', {}, `${r.entries.length} Einträge, zusammen ${showNum(Math.round(hours * 100) / 100)} h.`),
+      h('h3', { style: 'margin:10px 0 4px;font-size:1rem' }, 'Mitarbeiter (Clockodo → Spur)'),
+      ...Object.keys(r.names).map((n, i) => h('div', { class: 'actions', style: 'margin:4px 0;align-items:center' }, h('span', { style: 'min-width:200px' }, n), nameSels[i])),
+      h('h3', { style: 'margin:10px 0 4px;font-size:1rem' }, 'Kunde (Clockodo) → Baustelle (Spur)'),
+      ...Object.keys(r.customers).map((c, i) => h('div', { class: 'actions', style: 'margin:4px 0;align-items:center' }, h('span', { style: 'min-width:200px' }, c || '(ohne Kunde)'), custSels[i])),
+      h('details', { style: 'margin:10px 0' }, h('summary', {}, 'Alle Einträge ansehen'),
+        h('table', {}, h('thead', {}, h('tr', {}, ...['Datum', 'Start', 'Ende', 'Mitarbeiter', 'Kunde', 'Beschreibung'].map((t) => h('th', {}, t)))),
+          h('tbody', {}, ...r.entries.map((e) => h('tr', {}, h('td', {}, fmtD(e.date)), h('td', {}, e.start), h('td', {}, e.end), h('td', {}, e.employee), h('td', {}, e.customer), h('td', { style: 'white-space:pre-line;font-size:0.85rem' }, e.text)))))),
+      h('p', { class: 'hint' }, 'Die Zuordnung wird gemerkt. Dieselbe Datei zweimal übernehmen legt nichts doppelt an. Einträge, die sich mit einer Spur-Aufzeichnung überschneiden, werden ausgelassen.'),
+      h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: async (ev) => {
+        const names = Object.fromEntries(nameSels.map((x) => [x.dataset.name, x.value ? Number(x.value) : null]));
+        const customers = Object.fromEntries(custSels.map((x) => [x.dataset.cust, x.value ? Number(x.value) : null]));
+        ev.target.disabled = true;
+        try {
+          const res = await api('/import/clockodo/apply', { method: 'POST', body: { entries: r.entries, names, customers } });
+          status.className = 'hint ok';
+          status.textContent = `Übernommen: ${res.made} Einträge.${res.skipped.length ? ` Ausgelassen: ${res.skipped.length}.` : ''} Sie stehen jetzt in der Wochenansicht.`;
+          preview.replaceChildren(...(res.skipped.length ? [h('p', { class: 'warn' }, 'Ausgelassen:'), h('ul', {}, ...res.skipped.map((x) => h('li', {}, `${fmtD(x.date)} ${x.start}–${x.end} ${x.employee}: ${x.why}`)))] : []));
+          fileIn.value = '';
+        } catch (ex) {
+          ev.target.disabled = false;
+          status.className = 'error';
+          status.textContent = ex.message;
+        }
+      } }, 'Übernehmen')),
+    );
+  };
+  const card = h('div', { class: 'card', id: 'clockodo-import',
+    ondragover: (e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); e.currentTarget.style.outline = '3px dashed var(--gelb, #F5C400)'; } },
+    ondragleave: (e) => { e.currentTarget.style.outline = ''; },
+    ondrop: (e) => { e.preventDefault(); e.currentTarget.style.outline = ''; const f = e.dataTransfer?.files?.[0]; if (f) read(f); },
+  },
+    h('h2', {}, 'Aus Clockodo übernehmen'),
+    h('p', { class: 'hint' }, 'Export aus Clockodo als CSV- oder Excel-Datei wählen oder hier hineinziehen. Jeder Eintrag wird ein Balken beim Mitarbeiter, die Beschreibung wird zur Notiz. Lücken zwischen den Einträgen heißen „nicht erfasst“.'),
+    h('label', { for: 'clk-datei' }, 'Datei'), fileIn,
+    status, preview,
+  );
+  return card;
 }
 
 // --- Start -----------------------------------------------------------------

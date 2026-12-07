@@ -10,6 +10,7 @@ import { registerNoteRoutes } from './notes.js';
 import { registerSheetRoutes } from './sheets.js';
 import { registerWeekSheetRoutes } from './weeksheets.js';
 import { registerMapsRoutes } from './maps.js';
+import { registerClockodoRoutes } from './clockodo.js';
 import { registerKmSheetRoutes } from './kmsheets.js';
 import { registerAgentRoutes } from './agent.js';
 import { registerBillingRoutes } from './billing.js';
@@ -594,7 +595,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
       return reply.code(400).send({ error: 'user_id, from und to werden gebraucht' });
     }
     const days = db
-      .prepare('SELECT id, started_at, ended_at FROM days WHERE user_id = ? AND started_at >= ? AND started_at < ? ORDER BY started_at')
+      .prepare('SELECT id, client_id, started_at, ended_at FROM days WHERE user_id = ? AND started_at >= ? AND started_at < ? ORDER BY started_at')
       .all(userId, from, to);
     const pointStmt = db.prepare('SELECT ts, lat, lng, acc FROM points WHERE day_id = ? ORDER BY ts');
     const segStmt = db.prepare('SELECT id, client_id, site_id, kind, started_at, ended_at, source, activity, billing, chef_edited, created_at, updated_at FROM segments WHERE day_id = ? AND deleted_at IS NULL ORDER BY started_at');
@@ -672,6 +673,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
   registerSheetRoutes(app, { db, requireUser, requireAdmin });
   registerWeekSheetRoutes(app, { db, requireUser, requireAdmin });
   registerMapsRoutes(app, { db, requireAdmin });
+  registerClockodoRoutes(app, { db, requireAdmin });
   registerKmSheetRoutes(app, { db, requireAdmin });
   registerAgentRoutes(app, { db, requireAdmin });
   registerBillingRoutes(app, { db, requireAdmin });
