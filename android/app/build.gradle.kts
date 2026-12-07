@@ -39,6 +39,7 @@ android {
             manifestPlaceholders["usesCleartext"] = "true"
         }
         release {
+            if (spurKeystore != null) signingConfig = signingConfigs.getByName("spur")
             isMinifyEnabled = false
             manifestPlaceholders["usesCleartext"] = "false"
         }
