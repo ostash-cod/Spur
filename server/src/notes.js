@@ -11,7 +11,7 @@ const isId = (v) => typeof v === 'string' && v.length >= 8 && v.length <= 64;
 export function registerNoteRoutes(app, { db, requireUser, requireAdmin, photoDir }) {
   app.addContentTypeParser('image/jpeg', { parseAs: 'buffer', bodyLimit: MAX_PHOTO_BYTES }, (_req, body, done) => done(null, body));
 
-  const noteRow = (r) => ({ id: r.id, user_id: r.user_id, user_name: r.user_name, client_id: r.client_id, date: r.date, site_id: r.site_id, kind: r.kind, text: r.text, updated_at: r.updated_at });
+  const noteRow = (r) => ({ id: r.id, user_id: r.user_id, user_name: r.user_name, client_id: r.client_id, date: r.date, site_id: r.site_id, kind: r.kind, text: r.text, updated_at: r.updated_at, at: r.at });
   const NOTE_SELECT = 'SELECT n.*, u.name AS user_name FROM notes n JOIN users u ON u.id = n.user_id';
 
   // Notiz anlegen oder ändern (gleiche client_id = gleiche Notiz). Leerer Text löscht sie.
@@ -31,6 +31,7 @@ export function registerNoteRoutes(app, { db, requireUser, requireAdmin, photoDi
     }
     const kind = b.kind ?? 'arbeit';
     if (kind !== 'arbeit' && kind !== 'material') return reply.code(400).send({ error: 'Art der Notiz ungültig' });
+    if (b.at != null && !Number.isInteger(b.at)) return reply.code(400).send({ error: 'Zeit des Balkens ungültig' });
     const text = typeof b.text === 'string' ? b.text.trim() : '';
     if (text.length > MAX_NOTE) return reply.code(400).send({ error: 'Die Notiz ist zu lang' });
     const before = db.prepare('SELECT id, text, updated_at FROM notes WHERE user_id = ? AND client_id = ?').get(uid, b.client_id);
@@ -42,10 +43,10 @@ export function registerNoteRoutes(app, { db, requireUser, requireAdmin, photoDi
     const at = Number.isInteger(b.updated_at) ? b.updated_at : Date.now();
     if (before && at >= before.updated_at) logChange(db, { item: 'note', itemId: before.id, field: 'text', oldValue: before.text, newValue: text, by: req.user.id });
     db.prepare(
-      `INSERT INTO notes (user_id, client_id, date, site_id, text, updated_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO notes (user_id, client_id, date, site_id, text, updated_at, kind, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id, client_id) DO UPDATE SET date = excluded.date, site_id = excluded.site_id, text = excluded.text, updated_at = excluded.updated_at, kind = excluded.kind
        WHERE excluded.updated_at >= notes.updated_at`,
-    ).run(uid, b.client_id, b.date, b.site_id ?? null, text, at, kind);
+    ).run(uid, b.client_id, b.date, b.site_id ?? null, text, at, kind, b.at ?? null);
     const row = db.prepare('SELECT id FROM notes WHERE user_id = ? AND client_id = ?').get(uid, b.client_id);
     return { id: row.id };
   });
@@ -74,6 +75,8 @@ export function registerNoteRoutes(app, { db, requireUser, requireAdmin, photoDi
     if (!text || text.length > MAX_NOTE) return reply.code(400).send({ error: 'Text fehlt oder ist zu lang' });
     logChange(db, { item: 'note', itemId: id, field: 'text', oldValue: old.text, newValue: text, by: req.user.id });
     db.prepare('UPDATE notes SET text = ?, updated_at = ? WHERE id = ?').run(text, Date.now(), id);
+    // Balken verschoben: die Notiz wandert mit.
+    if (Number.isInteger(req.body?.at)) db.prepare('UPDATE notes SET at = ? WHERE id = ? AND at IS NOT NULL').run(req.body.at, id);
     return noteRow(db.prepare(`${NOTE_SELECT} WHERE n.id = ?`).get(id));
   });
 

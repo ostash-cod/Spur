@@ -272,3 +272,20 @@ test('Zwei Baustellen im Zeitraum: Spalte Baustelle, Anfahrt Firma → A → B �
   assert.equal(result.model.travel.destination, 'Baustellen');
   assert.equal(result.pdf.subarray(0, 5).toString(), '%PDF-');
 });
+
+test('Zwei Besuche am Tag: zwei Zeilen, gleiche Tagesstunden, jeder mit eigenem Text', () => {
+  const at = (h, m) => Date.UTC(2026, 10, 4, h - 1, m);
+  const seg = (a, b) => ({ userId: 1, name: 'Wladi', start: a, end: b, siteId: 1, free: false });
+  const base = { customer: { name: 'Angerer' }, rate: 60, from: '2026-11-04', to: '2026-11-04', sites: [{ id: 1, name: 'Schusterstraße' }], options: { cols: { note: true } } };
+  const segments = [seg(at(15, 50), at(16, 20)), seg(at(8, 40), at(9, 45))];
+  const m = buildReportModel({ ...base, segments, notes: { '2026-11-04': 'gespachtelt' }, timedNotes: [{ date: '2026-11-04', at: at(15, 50), text: 'nachgearbeitet' }] });
+  const [row] = m.rows;
+  assert.deepEqual(row.persons.map((p) => [p.von, p.bis, p.netto, p.betrag]), [['08:40', '09:45', 1.08, 64.8], ['15:50', '16:20', 0.5, 30]]);
+  assert.deepEqual(m.totals, { netto: 1.58, betrag: 94.8 });
+  assert.deepEqual(row.blocks.map((b) => [b.persons.length, b.note]), [[1, 'gespachtelt'], [1, 'nachgearbeitet']]);
+  assert.equal(row.note, 'gespachtelt\nnachgearbeitet');
+  // Eine Pause in der Lücke trennt nicht.
+  const paused = buildReportModel({ ...base, segments: [seg(at(8, 0), at(12, 0)), seg(at(12, 45), at(16, 0))], breaks: [{ userId: 1, start: at(12, 0), end: at(12, 45) }] });
+  assert.equal(paused.rows[0].persons.length, 1);
+  assert.equal(paused.rows[0].blocks, undefined);
+});

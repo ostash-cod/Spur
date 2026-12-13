@@ -76,37 +76,67 @@ function mergeOptions(input = {}) {
 
 // --- Berechnung ---------------------------------------------------------------
 // segments: Arbeitsabschnitte beim Kunden [{ userId, name, start, end }] (Millisekunden)
-// breaks: Pausen [{ userId, start, end }], notes: { 'YYYY-MM-DD': 'Text' }
+// breaks: Pausen [{ userId, start, end }], notes: { 'YYYY-MM-DD': 'Text' } (ganzer Tag), timedNotes: [{ date, at, text }] (zu einem Balken)
 // sites: Baustellen des Kunden, an denen im Zeitraum gearbeitet wurde [{ id, name, address }] (für Kopf und Spalte „Baustelle“).
-export function buildReportModel({ segments, breaks = [], customer, rate = null, issuer = {}, type = 'range', from, to, options, notes = {}, sites = [] }) {
+const VISIT_GAP_MS = 15 * 60000;
+const LONG_GAP_MS = 90 * 60000;
+
+// Haben spätere Besuche eigene Texte, wird der Tag im PDF geteilt: je Besuch die Zeilen mit ihrem Text.
+function noteBlocks(persons, visits, dayNote, dayNotes) {
+  if (!dayNotes.length) return null;
+  const groups = []; // Besuche, die sich zeitlich überschneiden, gehören zusammen
+  for (const v of [...visits].sort((a, b) => a.start - b.start)) {
+    const g = groups[groups.length - 1];
+    if (g && v.start < g.end) { g.end = Math.max(g.end, v.end); g.lines.add(v.line); }
+    else groups.push({ start: v.start, end: v.end, lines: new Set([v.line]), texts: [] });
+  }
+  if (groups.length < 2) return null;
+  const distance = (g, t) => (t < g.start ? g.start - t : t >= g.end ? t - g.end + 1 : 0);
+  if (dayNote) groups[0].texts.push(dayNote);
+  for (const n of dayNotes) groups.reduce((best, g) => (distance(g, n.at) < distance(best, n.at) ? g : best)).texts.push(n.text);
+  if (groups.slice(1).every((g) => !g.texts.length)) return null;
+  return groups.map((g) => ({ persons: persons.filter((p) => g.lines.has(p)), note: g.texts.join('\n') }));
+}
+
+export function buildReportModel({ segments, breaks = [], customer, rate = null, issuer = {}, type = 'range', from, to, options, notes = {}, timedNotes = [], sites = [] }) {
   const o = mergeOptions(options);
   // Erst die Uhrzeiten runden, dann rechnen: so passen „Von“, „Bis“, Stunden und Betrag zusammen.
   // (Deutschland liegt immer ganze Stunden neben UTC, deshalb geht das Runden direkt auf den Millisekunden.)
   const stepMs = o.round_minutes * 60000;
   const snap = (x) => (stepMs ? { ...x, start: Math.round(x.start / stepMs) * stepMs, end: Math.round(x.end / stepMs) * stepMs } : x);
-  const days = new Map(); // Tag -> Mitarbeiter -> Werte
-  for (const raw of segments) {
-    const s = snap(raw);
+  const days = new Map(); // Tag -> Mitarbeiter -> Besuche
+  const allBreaks = breaks.map(snap);
+  // Eine neue Zeile beginnt, wenn die Person weg war (Lücke über 15 Minuten, die keine Pause ist) und dann
+  // an dieselbe Baustelle zurückkommt oder sehr lange weg war. Der direkte Weg zur zweiten Baustelle des Kunden bleibt eine Zeile.
+  const away = (userId, from_, to_) => {
+    const paused = allBreaks.filter((b) => b.userId === userId).reduce((a, b) => a + Math.max(0, Math.min(b.end, to_) - Math.max(b.start, from_)), 0);
+    return to_ - from_ - paused > VISIT_GAP_MS;
+  };
+  for (const s of segments.map(snap).sort((a, b) => a.start - b.start)) {
     if (!(s.end > s.start)) continue;
     const k = dateKey(s.start);
     if (k < from || k > to) continue;
     if (!days.has(k)) days.set(k, new Map());
     const people = days.get(k);
-    const p = people.get(s.userId) ?? { userId: s.userId, name: s.name, start: s.start, end: s.end, workMs: 0, breakMs: 0, freeMs: 0, siteIds: [] };
+    if (!people.has(s.userId)) people.set(s.userId, []);
+    const visits = people.get(s.userId);
+    let p = visits[visits.length - 1];
+    if (!p || (away(s.userId, p.end, s.start) && (p.siteIds.includes(s.siteId) || s.start - p.end > LONG_GAP_MS))) {
+      p = { userId: s.userId, name: s.name, start: s.start, end: s.end, workMs: 0, breakMs: 0, freeMs: 0, siteIds: [] };
+      visits.push(p);
+    }
     if (s.siteId != null && !p.siteIds.includes(s.siteId)) p.siteIds.push(s.siteId);
-    p.start = Math.min(p.start, s.start);
     p.end = Math.max(p.end, s.end);
     p.workMs += s.end - s.start;
     if (s.free) p.freeMs += s.end - s.start;
-    people.set(s.userId, p);
   }
   if (o.cols.pause) {
     for (const rawBreak of breaks) {
       const b = snap(rawBreak);
-      const p = days.get(dateKey(b.start))?.get(b.userId);
-      if (!p) continue;
-      const overlap = Math.min(b.end, p.end) - Math.max(b.start, p.start);
-      if (overlap > 0) p.breakMs += overlap;
+      for (const p of days.get(dateKey(b.start))?.get(b.userId) ?? []) {
+        const overlap = Math.min(b.end, p.end) - Math.max(b.start, p.start);
+        if (overlap > 0) p.breakMs += overlap;
+      }
     }
   }
 
@@ -117,22 +147,39 @@ export function buildReportModel({ segments, breaks = [], customer, rate = null,
   let nettoSum = 0;
   let amountSum = 0;
   for (const k of daysBetween(from, to)) {
-    const people = [...(days.get(k)?.values() ?? [])].sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    const people = [...(days.get(k)?.values() ?? [])].sort((a, b) => a[0].name.localeCompare(b[0].name, 'de'));
     if (!people.length && !o.zero_days) continue;
-    const persons = people.map((p) => {
-      const minutes = Math.round(p.workMs / 60000);
-      const netto = round2(minutes / 60);
-      const pause = round2(Math.round(p.breakMs / 60000) / 60);
-      const freeNetto = round2(Math.round(p.freeMs / 60000) / 60);
-      const betrag = round2(Math.max(0, netto - freeNetto) * (rate ?? 0));
-      nettoSum += netto;
-      amountSum += betrag;
-      return { name: p.name, von: clock(p.start), bis: clock(p.end), pause, brutto: round2(netto + pause), netto, satz: rate, betrag, site: p.siteIds.map(siteName).filter(Boolean).join(' / ') };
+    const visits = [];
+    const persons = people.flatMap((own) => {
+      // Fortlaufend runden: die Zeilen einer Person ergeben zusammen genau ihre Tagesstunden.
+      let workMs = 0;
+      let paidMs = 0;
+      let doneH = 0;
+      let donePaid = 0;
+      return own.map((p) => {
+        workMs += p.workMs;
+        paidMs += p.workMs - p.freeMs;
+        const totalH = round2(Math.round(workMs / 60000) / 60);
+        const netto = round2(totalH - doneH);
+        doneH = totalH;
+        const paidH = round2(Math.round(paidMs / 60000) / 60);
+        const betrag = round2(round2(paidH * (rate ?? 0)) - round2(donePaid * (rate ?? 0)));
+        donePaid = paidH;
+        const pause = round2(Math.round(p.breakMs / 60000) / 60);
+        nettoSum += netto;
+        amountSum += betrag;
+        const line = { name: p.name, von: clock(p.start), bis: clock(p.end), pause, brutto: round2(netto + pause), netto, satz: rate, betrag, site: p.siteIds.map(siteName).filter(Boolean).join(' / ') };
+        visits.push({ start: p.start, end: p.end, line });
+        return line;
+      });
     });
+    const dayNotes = timedNotes.filter((n) => n.date === k).sort((a, b) => a.at - b.at);
+    const note = [notes[k], ...dayNotes.map((n) => n.text)].filter(Boolean).join('\n');
+    const blocks = noteBlocks(persons, visits, notes[k] ?? '', dayNotes);
     // Baustellen des Tages in der Reihenfolge, in der dort gearbeitet wurde (für die Anfahrt).
     const daySegs = segments.map(snap).filter((x) => x.end > x.start && dateKey(x.start) === k && x.siteId != null).sort((a, b) => a.start - b.start);
     const siteIds = [...new Set(daySegs.map((x) => x.siteId))];
-    rows.push({ date: k, label: `${WEEKDAYS[weekdayOf(k)]} ${dmy(k)}`, weekday: weekdayOf(k), persons, note: notes[k] ?? '', siteIds });
+    rows.push({ date: k, label: `${WEEKDAYS[weekdayOf(k)]} ${dmy(k)}`, weekday: weekdayOf(k), persons, note, siteIds, ...(blocks ? { blocks } : {}) });
   }
   return {
     customer,
@@ -388,7 +435,7 @@ export function renderReportPdf(model) {
     y += blockH;
   };
 
-  for (const row of model.rows) {
+  for (const row of model.rows.flatMap((r) => (r.blocks ? r.blocks.map((b) => ({ ...r, ...b })) : [r]))) {
     const fill = o.weekend_color && row.weekday >= 5 ? '#F9D6DC' : '#FFFFFF';
     setFont(false, F_NOTE);
     const noteLines = noteCol && row.note ? wrapText(doc, row.note, noteCol.w - 2 * PAD - 1) : [];

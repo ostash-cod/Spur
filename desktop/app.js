@@ -1847,6 +1847,25 @@ async function shareDialog(customerId) {
   load();
 }
 
+// Welche Notiz gehört zu welchem Balken? Ohne Zeit („at“) zum ersten Balken der Baustelle am Tag,
+// sonst zum Balken, in dem die Zeit liegt (oder zum nächstgelegenen).
+function makeNoteFor(notes, days) {
+  const bars = (key, siteId) => days.flatMap((d) => d.segments ?? [])
+    .filter((x) => x.kind === 'work' && x.site_id === siteId && !x.deleted_at && toDateStr(new Date(x.started_at)) === key)
+    .sort((a, b) => a.started_at - b.started_at);
+  const noteFor = (key, siteId, startedAt) => {
+    const list = notes.filter((n) => n.date === key && (n.site_id ?? null) === (siteId ?? null) && n.kind !== 'material');
+    if (startedAt == null) return list[0] && { ...list[0], ids: [list[0].id] };
+    const all = bars(key, siteId);
+    const distance = (x, t) => (t < x.started_at ? x.started_at - t : t >= (x.ended_at ?? Infinity) ? t - x.ended_at + 1 : 0);
+    const barOf = (n) => (n.at == null ? all[0] : all.reduce((best, x) => (distance(x, n.at) < distance(best, n.at) ? x : best), all[0]));
+    const mine = list.filter((n) => barOf(n)?.started_at === startedAt);
+    return mine.length ? { ...mine[0], text: mine.map((n) => n.text).join('\n'), ids: mine.map((n) => n.id) } : undefined;
+  };
+  noteFor.bars = bars;
+  return noteFor;
+}
+
 // Gemeinsame Fenster für Wochen- und Tagesansicht: Block anklicken, bearbeiten, teilen, löschen.
 function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inDay = false }) {
   const blockName = (b) => (b.type === 'travel' ? (b.gap ? 'nicht erfasst' : b.isPrivate ? 'Privatfahrt' : b.label) : b.seg.kind === 'break' ? 'Pause' : b.seg.kind === 'private' ? 'Privat' : b.site?.name ?? 'Ohne Baustelle');
@@ -1937,7 +1956,7 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
       field('Art', kindSel),
       h('div', {}, h('label', { for: 'e-site' }, 'Baustelle'), siteSearch.input, siteSel),
       h('label', {}, 'Stundensatz'), h('div', { style: 'margin:4px 0 8px' }, rateOut),
-      h('label', { for: 'e-desc' }, 'Beschreibung (Notiz zu dieser Baustelle an diesem Tag)'), desc, count,
+      h('label', { for: 'e-desc' }, 'Beschreibung (Text zu diesem Balken)'), desc, count,
       h('p', { class: 'hint', style: 'font-size:0.8rem' }, `Erstellt: ${created} – Letzte Änderung: ${changed}`),
       err,
       h('div', { class: 'actions', style: 'margin-top:10px' },
@@ -1972,10 +1991,17 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
             const text = desc.value.trim();
             if (text !== (note?.text ?? '').trim()) {
               const target = siteId ?? seg.site_id;
-              const existing = noteFor(pd.key, target);
+              const existing = noteFor(pd.key, target, seg.started_at);
               // Eine leere Beschreibung löscht keine Notiz (nichts wird gelöscht).
-              if (existing && text) await api(`/notes/${existing.id}`, { method: 'PATCH', body: { text } });
-              else if (!existing && text) await api('/notes', { method: 'POST', body: { user_id: user.id, client_id: `chef-${user.id}-${pd.key}-${target}-${Date.now()}`, date: pd.key, site_id: target, text } });
+              if (existing && text) {
+                await api(`/notes/${existing.id}`, { method: 'PATCH', body: { text, at: st } });
+                // Mehrere Notizen an diesem Balken stehen jetzt zusammen in der ersten.
+                for (const id of existing.ids.slice(1)) await api(`/notes/${id}`, { method: 'DELETE' });
+              } else if (!existing && text) {
+                // Ein späterer Balken bekommt seinen eigenen Text, der erste gilt wie bisher für den Tag.
+                const later = noteFor.bars(pd.key, target).some((x) => x.id !== seg.id && x.started_at < st);
+                await api('/notes', { method: 'POST', body: { user_id: user.id, client_id: `chef-${user.id}-${pd.key}-${target}-${Date.now()}`, date: pd.key, site_id: target, text, at: later ? st : null } });
+              }
             }
             rememberSite(siteId);
             d.close();
@@ -2615,12 +2641,12 @@ async function tagesansicht(main, userId, dateStr) {
     return null;
   };
   const rateOf = (site) => customers.find((c) => c.id === site?.customer_id)?.hourly_rate ?? null;
-  const noteFor = (key, siteId) => notes.find((n) => n.date === key && (n.site_id ?? null) === (siteId ?? null) && n.kind !== 'material');
+  const noteFor = makeNoteFor(notes, days);
   const photosFor = (b) => photos.filter((p) => p.taken_at >= b.start && p.taken_at < b.end);
   const dayTools = makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inDay: true });
   const pdDay = { d: new Date(yy, mm - 1, dd), key: date };
   const dayBlockDialog = (b, node) => {
-    const note = b.site && !b.site.system ? noteFor(date, b.site.id) ?? null : null;
+    const note = b.site && !b.site.system ? noteFor(date, b.site.id, b.seg?.started_at) ?? null : null;
     dayTools.blockDialog(b, pdDay, note, b.site && !b.site.system ? photosFor(b).length : 0, node);
   };
   const photoCaption = (p) => `${fmtTime(p.taken_at)}${photoSite(p) ? ' · ' + photoSite(p) : ''}`;
@@ -2962,7 +2988,7 @@ async function woche(main, userArg, dateStr, custArg) {
   const colH = (h1 - h0) * 60 * WEEK_PX_PER_MIN;
   const yOf = (ms, d) => ((ms - new Date(d.getFullYear(), d.getMonth(), d.getDate(), h0).getTime()) / 60000) * WEEK_PX_PER_MIN;
 
-  const noteFor = (key, siteId) => notes.find((n) => n.date === key && (n.site_id ?? null) === (siteId ?? null) && n.kind !== 'material');
+  const noteFor = makeNoteFor(notes, days);
   // Jedes Foto gehört zu genau einem Block: zu dem, in dessen Zeit es aufgenommen wurde,
   // sonst zum ersten Block seiner Baustelle an diesem Tag.
   const photoHome = new Map();
@@ -2977,7 +3003,7 @@ async function woche(main, userArg, dateStr, custArg) {
   }
   const photosFor = (b) => photos.filter((p) => photoHome.get(p.id) === b);
 
-  const blockEl = (b, pd, shownNotes) => {
+  const blockEl = (b, pd) => {
     const top = Math.max(0, Math.round(yOf(b.start, pd.d)));
     const height = Math.max(18, Math.round(((b.end - b.start) / 60000) * WEEK_PX_PER_MIN) - 2);
     const dur = fmtH(b.end - b.start);
@@ -2999,12 +3025,8 @@ async function woche(main, userArg, dateStr, custArg) {
       sub = b.site?.kind === 'haendler' ? 'Händler' : b.site?.customer_name ?? '';
       if (b.seg.activity) sub = `${ACTIVITY_NAME[b.seg.activity]}${sub ? ' · ' + sub : ''}`;
     }
-    // Notiz nur auf dem ersten Block dieser Baustelle am Tag
-    let note = null;
-    if (b.type === 'site' && b.site && !b.site.system && !shownNotes.has(b.site.id)) {
-      note = noteFor(pd.key, b.site.id) ?? null;
-      if (note) shownNotes.add(b.site.id);
-    }
+    // Jeder Balken zeigt seinen eigenen Text
+    const note = b.type === 'site' && b.site && !b.site.system ? noteFor(pd.key, b.site.id, b.seg?.started_at) ?? null : null;
     const nPhotos = b.type === 'site' && b.site && !b.site.system ? photosFor(b).length : 0;
     const el = h('div', { class: `wblock${height < 56 ? ' wshort' : ''}`, tabindex: 0, role: 'button', style: `top:${top}px;height:${height}px;background:${bg};color:${fg}` },
       h('strong', {}, title),
@@ -3031,9 +3053,8 @@ async function woche(main, userArg, dateStr, custArg) {
 
   const hoursCol = h('div', { class: 'whours', style: `height:${colH}px` }, ...[...Array(h1 - h0 + 1)].map((_, i) => h('span', { style: `top:${i * 60 * WEEK_PX_PER_MIN}px` }, `${pad2(h0 + i)}:00`)));
   const cols = perDay.map((pd, i) => {
-    const shown = new Set();
     const col = h('div', { class: 'wcol', style: `height:${colH}px` }, ...[...Array(h1 - h0)].map((_, k) => h('div', { class: 'wline', style: `top:${(k + 1) * 60 * WEEK_PX_PER_MIN}px` })));
-    for (const b of pd.blocks) col.append(blockEl(b, pd, shown));
+    for (const b of pd.blocks) col.append(blockEl(b, pd));
     // Schwarzer Rahmen = bezahlte Zeit dieses Tages (Zettel). Ohne Zettel: gestrichelte Vorschau nach den Regeln. Oben und unten ziehbar (5 Minuten), solange die Woche nicht bestätigt ist.
     {
       const sh = sheets.find((x) => x.date === pd.key);

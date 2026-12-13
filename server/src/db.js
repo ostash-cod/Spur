@@ -208,6 +208,8 @@ export function openDb(path = ':memory:') {
   db.exec('CREATE TABLE IF NOT EXISTS route_cache (origin TEXT NOT NULL, dest TEXT NOT NULL, km REAL NOT NULL, minutes INTEGER NOT NULL, PRIMARY KEY (origin, dest))');
   if (!hasColumn('users', 'home_km')) db.exec('ALTER TABLE users ADD COLUMN home_km REAL');
   if (!hasColumn('notes', 'kind')) db.exec("ALTER TABLE notes ADD COLUMN kind TEXT NOT NULL DEFAULT 'arbeit'");
+  // Notiz zu einem bestimmten Balken: Beginn des Balkens (leer = gilt für den ganzen Tag an der Baustelle).
+  if (!hasColumn('notes', 'at')) db.exec('ALTER TABLE notes ADD COLUMN at INTEGER');
   const tm = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'trip_marks'").get();
   if (tm && !tm.sql.includes("'private'")) {
     db.exec(`ALTER TABLE trip_marks RENAME TO trip_marks_old;

@@ -35,15 +35,20 @@ export async function buildCustomerReport(db, b, extra = {}) {
     const siteIds = [...new Set(segments.filter((x) => x.siteId != null).map((x) => x.siteId))];
     const siteRows = siteIds.map((id) => db.prepare('SELECT id, name, address, lat, lng FROM sites WHERE id = ?').get(id)).filter(Boolean);
     const notes = {};
+    const timedNotes = []; // Texte zu einem bestimmten Balken
     const noteRows = db
       .prepare(
-        `SELECT n.date, n.text FROM notes n JOIN sites si ON si.id = n.site_id
+        `SELECT n.date, n.text, n.at FROM notes n JOIN sites si ON si.id = n.site_id
          WHERE si.customer_id = ? AND n.date >= ? AND n.date <= ? AND n.text != '' AND n.kind = 'arbeit' ORDER BY n.date, n.updated_at`,
       )
       .all(customer.id, b.from, b.to);
-    for (const r of noteRows) notes[r.date] = notes[r.date] ? `${notes[r.date]}\n${r.text}` : r.text;
+    for (const r of noteRows) {
+      if (r.at != null) timedNotes.push(r);
+      else notes[r.date] = notes[r.date] ? `${notes[r.date]}\n${r.text}` : r.text;
+    }
     const model = buildReportModel({
       notes,
+      timedNotes,
       segments,
       breaks,
       customer: { name: customer.name, address },
@@ -87,7 +92,7 @@ export async function buildCustomerReport(db, b, extra = {}) {
         const stations = r.siteIds.map((id) => siteById.get(id)).filter(Boolean);
         if (!stations.length) stations.push(null); // Arbeit ohne Baustelle: Kundenadresse
         const siteText = stations.map((x) => (x ? shortSite(x.name) : customer.name)).join(' / ');
-        const riders = r.persons.filter((p) => !skipPerson.has(`${r.date}|${p.name}`)).length;
+        const riders = new Set(r.persons.map((p) => p.name).filter((n) => !skipPerson.has(`${r.date}|${n}`))).size;
         if (!riders) {
           days.push({ label: r.label, weekday: r.weekday, persons: 0, minutes: 0, km: 0, site: siteText, timeAmount: 0, kmAmount: 0 });
           continue;
@@ -133,11 +138,16 @@ export function registerReportRoutes(app, { db, requireAdmin }) {
   app.post('/api/reports/days', { preHandler: requireAdmin }, async (req, reply) => {
     const r = await buildCustomerReport(db, { ...(req.body ?? {}), options: { ...(req.body?.options ?? {}), cols: { ...(req.body?.options?.cols ?? {}), amount: false, rate: false } } }, { dryRun: true });
     if (r.error) return reply.code(r.code).send({ error: r.error });
-    return r.model.rows.filter((d) => d.persons.length).map((d) => ({
-      date: d.date, label: d.label, persons: d.persons.map((p) => p.name),
-      hours: Math.round(d.persons.reduce((a, p) => a + p.netto, 0) * 100) / 100,
-      max_hours: Math.max(...d.persons.map((p) => p.netto)),
-    }));
+    return r.model.rows.filter((d) => d.persons.length).map((d) => {
+      // Zwei Besuche einer Person sind zwei Zeilen im Bericht, hier zählt die Person einmal.
+      const own = new Map();
+      for (const p of d.persons) own.set(p.name, (own.get(p.name) ?? 0) + p.netto);
+      return {
+        date: d.date, label: d.label, persons: [...own.keys()],
+        hours: Math.round(d.persons.reduce((a, p) => a + p.netto, 0) * 100) / 100,
+        max_hours: Math.round(Math.max(...own.values()) * 100) / 100,
+      };
+    });
   });
 
   // Kundenbericht als PDF. Body: { customer_id, type: 'week'|'month'|'range', from, to, options, download }
