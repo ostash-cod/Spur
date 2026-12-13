@@ -640,13 +640,21 @@ async function berichte(main) {
 }
 const statistik = placeholder('Statistik', 'Stunden und Umsatz pro Monat, Kunde und Projekt.', 'Schritt 7');
 
-// --- Tagesansicht (Menüpunkt): zuletzt angesehener Mitarbeiter, heutiger Tag -----------
+// Zuletzt angesehener Tag, damit man beim Wechsel Woche/Tag (auch über das Menü) dort bleibt. Gilt, bis das Fenster geschlossen wird.
+function lastDay(set) {
+  try {
+    if (set) sessionStorage.setItem('spur-tag', set);
+    return sessionStorage.getItem('spur-tag') || '';
+  } catch { return ''; }
+}
+
+// --- Tagesansicht (Menüpunkt): zuletzt angesehener Mitarbeiter und Tag, sonst heute -----------
 async function tag(main, userArg, dateStr) {
   const users = (await api('/users')).filter((u) => u.active);
   if (!users.length) throw new Error('Noch keine Mitarbeiter.');
   const last = Number(storage('get', 'spur-last-user'));
   const uid = Number(userArg) || (users.find((u) => u.id === last) ?? users.find((u) => u.role !== 'admin') ?? users[0]).id;
-  const day = /^\d{4}-\d{2}-\d{2}$/.test(dateStr ?? '') ? dateStr : toDateStr(new Date());
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(dateStr ?? '') ? dateStr : lastDay() || toDateStr(new Date());
   location.replace(`#/mitarbeiter/${uid}/${day}`);
 }
 
@@ -2325,6 +2333,7 @@ async function tagesansicht(main, userId, dateStr) {
   const user = users.find((u) => u.id === userId);
   if (!user) throw new Error('Mitarbeiter nicht gefunden');
   const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr ?? '') ? dateStr : toDateStr(new Date());
+  lastDay(date);
   const [yy, mm, dd] = date.split('-').map(Number);
   let weekCust = ''; // Prüfmodus: Kunde merken, damit man in dieselbe Woche zurückkommt
   try { weekCust = sessionStorage.getItem('spur-woche-kunde') || ''; } catch { /* egal */ }
@@ -2637,11 +2646,16 @@ async function kunde(main, idArg) {
 async function woche(main, userArg, dateStr, custArg) {
   const users = (await api('/users')).filter((u) => u.active);
   if (!users.length) throw new Error('Noch keine Mitarbeiter.');
-  const userId = Number(userArg) || (users.find((u) => u.role !== 'admin') ?? users[0]).id;
+  const last = Number(storage('get', 'spur-last-user'));
+  const userId = Number(userArg) || (users.find((u) => u.id === last) ?? users.find((u) => u.role !== 'admin') ?? users[0]).id;
   const user = users.find((u) => u.id === userId) ?? users[0];
   storage('set', 'spur-last-user', String(user.id));
-  const base = /^\d{4}-\d{2}-\d{2}$/.test(dateStr ?? '') ? new Date(...dateStr.split('-').map((n, i) => (i === 1 ? Number(n) - 1 : Number(n)))) : new Date();
+  const asDate = (s) => (/^\d{4}-\d{2}-\d{2}$/.test(s ?? '') ? new Date(...s.split('-').map((n, i) => (i === 1 ? Number(n) - 1 : Number(n)))) : null);
+  const seen = asDate(lastDay());
+  const base = asDate(dateStr) ?? seen ?? new Date();
   const mon = mondayOf(base);
+  // Gleiche Woche: den zuletzt angesehenen Tag behalten, sonst gilt der Tag aus der neuen Woche.
+  if (!seen || toDateStr(mondayOf(seen)) !== toDateStr(mon)) lastDay(toDateStr(base));
   const dates = [...Array(7)].map((_, i) => new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + i));
   const from = dates[0].getTime();
   const to = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 7).getTime();
