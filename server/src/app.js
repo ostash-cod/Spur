@@ -16,6 +16,7 @@ import { registerAgentRoutes } from './agent.js';
 import { registerBillingRoutes } from './billing.js';
 import { registerReceiptRoutes } from './receipts.js';
 import { registerPayrollRoutes } from './payroll.js';
+import { registerExtraRoutes } from './extras.js';
 import { dateKey } from './report.js';
 import { snapshotDay, syncSheet, restoreDay, hasOriginal } from './daysync.js';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -675,6 +676,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
   registerMapsRoutes(app, { db, requireAdmin });
   registerClockodoRoutes(app, { db, requireAdmin });
   registerKmSheetRoutes(app, { db, requireAdmin });
+  registerExtraRoutes(app, { db, requireAdmin, photoDir: PHOTO_DIR, fetchImpl });
   registerAgentRoutes(app, { db, requireAdmin });
   registerBillingRoutes(app, { db, requireAdmin });
   registerPayrollRoutes(app, { db, requireAdmin });

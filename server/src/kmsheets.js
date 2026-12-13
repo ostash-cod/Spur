@@ -17,7 +17,7 @@ const kmTxt = (n) => n.toFixed(1).replace('.', ',');
 const round2 = (n) => Math.round(n * 100) / 100;
 const TZ = 'Europe/Berlin';
 
-function siteInfo(db, id, settings, cache) {
+export function siteInfo(db, id, settings, cache) {
   if (cache.has(id)) return cache.get(id);
   const s = db.prepare('SELECT s.*, c.street, c.zip, c.city FROM sites s LEFT JOIN customers c ON c.id = s.customer_id WHERE s.id = ?').get(id);
   let address = s?.address || (s?.street ? `${s.street}, ${[s.zip, s.city].filter(Boolean).join(' ')}` : null);

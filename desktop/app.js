@@ -151,6 +151,7 @@ function positionBox(latEl, lngEl, say, onSet) {
 
 function openDialog(...content) {
   const d = $('dialog');
+  d._reset?.(); // Markierung und Platz neben dem Balken vom vorigen Fenster wegnehmen
   d.replaceChildren(...content.flat().filter((c) => c != null && c !== false));
   d.showModal();
   return d;
@@ -608,6 +609,7 @@ async function berichte(main) {
       h('label', { for: 'rb-kunde' }, 'Kunde'),
       customerSel,
       h('p', { class: 'hint', style: 'margin:4px 0 0' }, 'Kunde fehlt in der Liste? ', h('a', { href: '#/kunden' }, 'Unter „Kunden und Projekte“ anlegen oder aktivieren')),
+      h('p', { style: 'margin:8px 0 0' }, h('button', { class: 'small', type: 'button', onclick: () => shareDialog(Number(customerSel.value) || null).catch((e) => alert(e.message)) }, '📷 Fotos für den Bauherrn (Link)')),
       rateBox,
       h('label', { for: 'rb-typ' }, 'Zeitraum'),
       typeSel,
@@ -1619,6 +1621,206 @@ function assignTrips(blocks, marks, siteById) {
   }
 }
 
+// --- Kein Dienst: ein Wort am Tag ------------------------------------------------
+const MARK_NAME = { frei: 'Frei', urlaub: 'Urlaub', krank: 'Krank' };
+
+// --- Baustelle suchen: Eingabefeld über der Auswahl. Zuletzt benutzte stehen oben. ---------
+const RECENT_KEY = 'spur-baustellen-zuletzt';
+const recentSites = () => { try { return JSON.parse(storage('get', RECENT_KEY) || '[]'); } catch { return []; } };
+function rememberSite(id) {
+  if (id) storage('set', RECENT_KEY, JSON.stringify([Number(id), ...recentSites().filter((x) => x !== Number(id))].slice(0, 5)));
+}
+function searchSelect(sel, sites) {
+  const info = new Map(sites.map((x) => [String(x.id), x]));
+  const norm = (t) => String(t ?? '').toLowerCase().replace(/ß/g, 'ss').normalize('NFD').replace(/[̀-ͯ]/g, '');
+  let all = [];
+  const input = h('input', { type: 'search', class: 'site-search', placeholder: '🔍 Suchen: Name, Kunde, Adresse', 'aria-label': 'Baustelle suchen', autocomplete: 'off' });
+  const changed = () => { sel.dispatchEvent(new Event('input')); };
+  const draw = (keep) => {
+    const words = norm(input.value).split(/\s+/).filter(Boolean);
+    const empty = all.filter((o) => o.value === '');
+    const rest = all.filter((o) => o.value !== '');
+    const hits = rest.filter((o) => words.every((w) => norm(`${o.textContent} ${info.get(o.value)?.address ?? ''} ${info.get(o.value)?.customer_name ?? ''}`).includes(w)));
+    if (words.length) {
+      if (hits.length) sel.replaceChildren(...hits);
+      else sel.replaceChildren(h('option', { value: '' }, 'Nichts gefunden'));
+      sel.value = hits.some((o) => o.value === keep) ? keep : (hits[0]?.value ?? '');
+      sel.size = Math.max(2, Math.min(6, hits.length));
+    } else {
+      const top = recentSites().map((id) => rest.find((o) => o.value === String(id))).filter(Boolean);
+      const others = rest.filter((o) => !top.includes(o));
+      sel.replaceChildren(...empty, ...(top.length ? [h('optgroup', { label: 'Zuletzt benutzt' }, ...top), h('optgroup', { label: 'Alle' }, ...others)] : others));
+      sel.size = 1;
+      if (keep != null && all.some((o) => o.value === keep)) sel.value = keep;
+    }
+  };
+  const refresh = () => {
+    all = [...sel.querySelectorAll('option')];
+    input.value = '';
+    const chosen = all.find((o) => o.defaultSelected)?.value;
+    const first = recentSites().map(String).find((id) => all.some((o) => o.value === id));
+    draw(chosen ?? (all.some((o) => o.value === '') ? '' : first ?? all[0]?.value));
+  };
+  input.addEventListener('input', () => { draw(sel.value); changed(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); sel.size = 1; sel.focus(); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); sel.focus(); }
+  });
+  sel.addEventListener('click', () => { if (sel.size > 1) sel.size = 1; });
+  refresh();
+  return { input, refresh };
+}
+
+// --- Gewählten Balken zeigen: alle anderen im Nebel, das Fenster steht daneben --------------
+function markBlock(d, node) {
+  const others = [...document.querySelectorAll('main .wblock, main .timeline .block')].filter((x) => x !== node);
+  for (const x of others) x.classList.add('nebel');
+  node.classList.add('gewaehlt');
+  let done = false;
+  const reset = () => {
+    if (done) return;
+    done = true;
+    for (const x of others) x.classList.remove('nebel');
+    node.classList.remove('gewaehlt');
+    d.classList.remove('beside');
+    d.removeAttribute('style');
+    d._reset = null;
+  };
+  d._reset = reset;
+  d.addEventListener('close', () => reset(), { once: true });
+  if (window.innerWidth < 800) return;
+  const r = node.getBoundingClientRect();
+  const w = 400;
+  const left = r.right + 14 + w <= window.innerWidth - 8 ? r.right + 14 : r.left - 14 - w;
+  if (left < 8) return;
+  d.classList.add('beside');
+  Object.assign(d.style, { width: `${w}px`, margin: '0', right: 'auto', bottom: 'auto', left: `${left}px`, top: '12px' });
+  const top = Math.max(12, Math.min(r.top, window.innerHeight - d.offsetHeight - 12));
+  d.style.top = `${top}px`;
+  d.style.maxHeight = `${window.innerHeight - top - 12}px`;
+}
+
+// --- Fahrt am Rand des Tages löschen --------------------------------------------------------
+function travelEdge(day, b) {
+  if (!day || day.ended_at == null) return null;
+  const segs = (day.segments ?? []).filter((s) => s.kind !== 'travel');
+  if (!segs.length) return null;
+  if (b.start === day.started_at && b.end <= Math.min(...segs.map((s) => s.started_at))) return 'start';
+  if (b.end === day.ended_at && b.start >= Math.max(...segs.map((s) => s.ended_at ?? day.ended_at))) return 'end';
+  return null;
+}
+async function cutTravel(day, b, edge, dlg) {
+  const text = edge === 'end' ? `Der Tag endet dann um ${fmtTime(b.start)} Uhr.` : `Der Tag beginnt dann um ${fmtTime(b.end)} Uhr.`;
+  if (!confirm(`Fahrt von ${fmtTime(b.start)} bis ${fmtTime(b.end)} Uhr löschen?\n\n${text}\nZurückholen: in der Tagesansicht „Original wiederherstellen“.`)) return;
+  try {
+    await api(`/days/${day.id}/cut`, { method: 'POST', body: { edge } });
+    dlg.close();
+    route();
+  } catch (ex) { alert(ex.message); }
+}
+
+// --- Heimfahrt direkt von der Baustelle: Vorschlag unter dem Tag ----------------------------
+async function homewayHint(user, pd, frame, foot) {
+  const last = [...pd.blocks].reverse().find((b) => b.type === 'site' && b.seg.kind === 'work');
+  if (!last?.site || last.site.system || last.site.kind === 'haendler') return;
+  if (!pd.blocks.some((b) => b.type === 'travel' && !b.gap && b.start >= last.end)) return;
+  const r = await api(`/homeway?user_id=${user.id}&date=${pd.key}`).catch(() => null);
+  if (!r?.applies) return;
+  const key = `spur-heim-${user.id}-${pd.key}`;
+  const stamp = `${frame.fe}:${r.end ?? ''}`;
+  const differs = (ms) => ms != null && Math.abs(ms - frame.fe) >= 5 * 60000;
+  const others = r.others.filter((o) => differs(o.end));
+  if (storage('get', key) === stamp || (!differs(r.end) && !others.length && !r.reason)) return;
+  const chip = h('button', { class: 'small heim', onclick: () => {
+    const err = h('p', { class: 'error' });
+    const take = async (end) => {
+      try {
+        if (end <= frame.fs) throw new Error('Das Ende läge vor dem Beginn.');
+        await frame.save(frame.fs, end);
+        storage('set', key, `${end}:${r.end ?? ''}`);
+        d.close();
+        route();
+      } catch (ex) { err.textContent = ex.message; }
+    };
+    const d = openDialog(
+      h('h2', {}, `Heimfahrt · ${user.name} · ${pd.key.split('-').reverse().join('.')}`),
+      h('p', {}, `Letzte Baustelle: ${r.site}. Abfahrt ${fmtTime(r.depart)} Uhr. Der Rahmen endet jetzt um ${fmtTime(frame.fe)} Uhr.`),
+      r.reason ? h('p', { class: 'missing' }, r.reason) : h('p', {}, `Nach Hause: ${showNum(r.home_km)} km, ${r.home_min} Min. Zur Firma: ${showNum(r.firma_km)} km, ${r.firma_min} Min. ${r.to_home ? 'Nach Hause ist nicht weiter: es zählt bis zu Hause.' : 'Nach Hause ist weiter: es zählt so lange wie der Weg zur Firma.'}`),
+      r.others.length ? h('p', { class: 'hint' }, 'Ist er mitgefahren, gilt das Ende vom Fahrer.') : null,
+      err,
+      h('div', { class: 'actions', style: 'flex-wrap:wrap' },
+        r.end != null ? h('button', { class: 'primary', onclick: () => take(r.end) }, `Ende ${fmtTime(r.end)} übernehmen`) : null,
+        ...r.others.map((o) => h('button', { onclick: () => take(o.end) }, `Wie ${o.name}: ${fmtTime(o.end)}`)),
+        h('button', { onclick: () => { storage('set', key, stamp); chip.remove(); d.close(); } }, 'So lassen'),
+        h('button', { onclick: () => d.close() }, 'Abbrechen')),
+    );
+  } }, differs(r.end) ? `🏠 Heimfahrt: Ende ${fmtTime(r.end)}?` : '🏠 Heimfahrt prüfen');
+  foot.append(chip);
+}
+
+// --- Foto-Link für den Bauherrn: Fotos aussuchen, Link erzeugen, selbst verschicken ---------
+async function shareDialog(customerId) {
+  const [sites, shares] = await Promise.all([api('/sites?all=1'), api('/shares')]);
+  const mine = sites.filter((s) => !s.system && s.kind !== 'haendler' && (!customerId || s.customer_id === customerId));
+  if (!mine.length) { openDialog(h('h2', {}, 'Fotos für den Bauherrn'), h('p', {}, 'Bei diesem Kunden gibt es keine Baustelle.'), h('div', { class: 'actions' }, h('button', { onclick: () => $('dialog').close() }, 'Schließen'))); return; }
+  const siteSel = h('select', { id: 'sh-site', style: 'max-width:none' }, ...mine.map((s) => h('option', { value: s.id }, `${s.name}${s.customer_name ? ' · ' + s.customer_name : ''}`)));
+  const fromIn = h('input', { type: 'date', id: 'sh-von', value: ymd(new Date(Date.now() - 13 * 86400000)), style: 'width:auto' });
+  const toIn = h('input', { type: 'date', id: 'sh-bis', value: ymd(new Date()), style: 'width:auto' });
+  const grid = h('div', { class: 'share-grid' });
+  const out = h('div', {});
+  const err = h('p', { class: 'error' });
+  const make = h('button', { class: 'primary', disabled: true }, 'Link erstellen');
+  const chosen = () => [...grid.querySelectorAll('input:checked')].map((x) => Number(x.value));
+  const count = () => { const n = chosen().length; make.disabled = !n; make.textContent = n ? `Link erstellen (${n} ${n === 1 ? 'Foto' : 'Fotos'})` : 'Link erstellen'; };
+  let seq = 0;
+  const load = async () => {
+    const my = ++seq;
+    err.textContent = ''; out.replaceChildren();
+    try {
+      const list = await api(`/shares/photos?site_id=${siteSel.value}&from=${fromIn.value}&to=${toIn.value}`);
+      if (my !== seq) return;
+      grid.replaceChildren(...(list.length ? list.map((p) => {
+        const img = h('img', { alt: 'Foto' });
+        photoUrl(p.id).then((u) => { img.src = u; }).catch(() => {});
+        return h('label', {}, h('input', { type: 'checkbox', value: p.id, checked: true, onchange: count }), img, h('span', {}, `${dmyShort(ymd(new Date(p.taken_at))).slice(0, 6)} ${fmtTime(p.taken_at)}`));
+      }) : [h('p', { class: 'hint' }, 'In diesem Zeitraum gibt es keine Fotos zu dieser Baustelle.')]));
+      count();
+    } catch (ex) { err.textContent = ex.message; }
+  };
+  make.onclick = async () => {
+    try {
+      const r = await api('/shares', { method: 'POST', body: { site_id: Number(siteSel.value), photo_ids: chosen() } });
+      const url = `${location.origin}/f/${r.token}`;
+      const text = `Guten Tag, hier sind die Fotos von den Arbeiten: ${url}\nDer Link gilt bis ${dmyShort(ymd(new Date(r.expires_at)))}. Viele Grüße`;
+      const link = h('input', { type: 'text', readonly: true, value: url, style: 'width:100%;max-width:none', onfocus: (e) => e.target.select() });
+      out.replaceChildren(
+        h('p', {}, h('strong', {}, 'Link ist fertig. Gültig 14 Tage. Spur schickt nichts selbst.')),
+        link,
+        h('div', { class: 'actions', style: 'flex-wrap:wrap' },
+          h('button', { class: 'primary', onclick: async (e) => { try { await navigator.clipboard.writeText(text); e.target.textContent = 'Kopiert'; } catch { link.select(); e.target.textContent = 'Bitte von Hand kopieren'; } } }, 'Nachricht kopieren'),
+          h('a', { href: `https://wa.me/?text=${encodeURIComponent(text)}`, target: '_blank', rel: 'noopener noreferrer' }, 'Mit WhatsApp schicken'),
+          h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Ansehen, was der Bauherr sieht')));
+      link.scrollIntoView({ block: 'nearest' });
+    } catch (ex) { err.textContent = ex.message; }
+  };
+  for (const el of [siteSel, fromIn, toIn]) el.addEventListener('change', load);
+  const ids = new Set(mine.map((s) => s.id));
+  const old = shares.filter((x) => ids.has(x.site_id));
+  const d = openDialog(
+    h('div', { class: 'actions', style: 'justify-content:space-between;align-items:center;margin:0' }, h('h2', { style: 'margin:0' }, 'Fotos für den Bauherrn'), h('button', { class: 'small', 'aria-label': 'Schließen', onclick: () => d.close() }, '✕')),
+    h('label', { for: 'sh-site', style: 'margin-top:12px' }, 'Baustelle'), siteSel,
+    h('p', {}, 'Von ', fromIn, ' bis ', toIn),
+    h('p', { class: 'hint' }, 'Haken weg = dieses Foto sieht der Bauherr nicht.'),
+    grid, err,
+    h('div', { class: 'actions' }, make),
+    out,
+    old.length ? h('div', {}, h('h2', { style: 'margin-top:18px' }, 'Gültige Links'), ...old.map((x) => h('p', { style: 'margin:4px 0' },
+      h('a', { href: `/f/${x.token}`, target: '_blank', rel: 'noopener noreferrer' }, `${x.site}: ${x.count} Fotos`), ` bis ${dmyShort(ymd(new Date(x.expires_at)))} `,
+      h('button', { class: 'small danger', onclick: async (e) => { if (!confirm('Link sperren? Der Bauherr kann die Fotos dann nicht mehr öffnen.')) return; await api(`/shares/${x.id}`, { method: 'DELETE' }); e.target.closest('p').remove(); } }, 'Sperren')))) : null,
+  );
+  load();
+}
+
 // Gemeinsame Fenster für Wochen- und Tagesansicht: Block anklicken, bearbeiten, teilen, löschen.
 function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inDay = false }) {
   const blockName = (b) => (b.type === 'travel' ? (b.gap ? 'nicht erfasst' : b.isPrivate ? 'Privatfahrt' : b.label) : b.seg.kind === 'break' ? 'Pause' : b.seg.kind === 'private' ? 'Privat' : b.site?.name ?? 'Ohne Baustelle');
@@ -1626,14 +1828,16 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
   const atTime = (d, v) => { const [H, M] = v.split(':').map(Number); return new Date(d.getFullYear(), d.getMonth(), d.getDate(), H, M).getTime(); };
 
   // Kleines Fenster beim Klick auf einen Block: Zeit, Betrag, Notiz, Fotos und die Knöpfe Bearbeiten, Teilen, Löschen.
-  function blockDialog(b, pd, note, nPhotos) {
+  function blockDialog(b, pd, note, nPhotos, blockNode) {
     const rate = billableBlock(b) ? rateOf(b.site) : null;
     const hours = (b.end - b.start) / 3600000;
     const isSeg = b.type === 'site' && b.seg?.id != null;
-    const pics = h('div', { class: 'row', style: 'gap:8px;margin-top:8px' });
+    const pics = h('div', { class: 'row', style: 'gap:8px;margin-top:8px;min-height:82px' });
+    const edge = b.type === 'travel' && !b.gap ? travelEdge(b.day, b) : null;
     const iconBtn = (label, onclick, extra = {}) => h('button', { class: 'small', onclick, ...extra }, label);
     const d = openDialog(
       h('div', { class: 'actions', style: 'justify-content:space-between;align-items:center;margin:0' }, h('h2', { style: 'margin:0' }, blockName(b)), h('button', { class: 'small', 'aria-label': 'Schließen', onclick: () => d.close() }, '✕')),
+      h('p', { class: 'bdate' }, pd.d.toLocaleDateString('de-DE', { weekday: 'long', day: '2-digit', month: '2-digit' })),
       b.site?.customer_name ? h('p', { class: 'hint', style: 'margin:2px 0 0' }, b.site.customer_name) : null,
       note ? h('p', { class: 'wnote-pop' }, note.text) : null,
       h('p', { style: 'margin:12px 0 4px' }, `${fmtTime(b.start)} – ${fmtTime(b.end)} Uhr · ${fmtH(b.end - b.start)}`),
@@ -1649,12 +1853,14 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
           d.close(); route();
         }) : null,
         isSeg ? iconBtn('Löschen', () => deleteSegment(b, d), { class: 'small danger' }) : null,
-        b.type === 'travel' && b.trip ? iconBtn('Fahrt ändern', () => { d.close(); tripDialog(b.day, b.trip, sites); }, { class: 'primary' }) : null,
+        b.type === 'travel' && b.trip ? iconBtn('Fahrt ändern', () => { d.close(); tripDialog(b.day, b.trip, sites, b); }, { class: 'primary' }) : null,
+        edge ? iconBtn('Löschen', () => cutTravel(b.day, b, edge, d), { class: 'small danger' }) : null,
         inDay ? null : h('a', { href: `#/mitarbeiter/${user.id}/${pd.key}`, onclick: () => d.close() }, 'Tagesansicht öffnen'),
       ),
       b.gap ? h('p', { class: 'hint', style: 'margin-top:10px' }, 'Dieser Tag ist aus Clockodo übernommen. Clockodo kennt keine Fahrten, deshalb ist die Zeit dazwischen nicht erfasst und zählt nicht.') : null,
       b.type === 'travel' && !b.gap ? h('p', { class: 'hint', style: 'margin-top:10px' }, 'Eine Fahrt ist die Zeit zwischen zwei Orten. Sie wird kürzer oder länger, wenn du die Abschnitte davor oder danach änderst.') : null,
     );
+    if (blockNode) markBlock(d, blockNode);
     if (nPhotos) {
       const blockPhotos = photosFor(b);
       const blockItems = blockPhotos.map((q) => ({ id: q.id, caption: `${fmtTime(q.taken_at)} Uhr` }));
@@ -1678,6 +1884,7 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
     const siteSel = h('select', { id: 'e-site', style: 'max-width:none' },
       h('option', { value: '' }, '– Baustelle wählen –'),
       ...choices.map((x) => h('option', { value: x.id, selected: x.id === seg.site_id }, `${x.name}${x.kind === 'haendler' ? ' (Händler)' : x.customer_name ? ' · ' + x.customer_name : ''}`)));
+    const siteSearch = searchSelect(siteSel, sites);
     const rateOut = h('span', {});
     const desc = h('textarea', { id: 'e-desc', rows: 5, maxlength: 1000, style: 'width:100%;max-width:none;font:inherit;line-height:1.4;padding:8px;box-sizing:border-box' }, note?.text ?? '');
     const count = h('div', { class: 'hint', style: 'text-align:right;margin:2px 0 0' });
@@ -1687,6 +1894,7 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
       durOut.textContent = en > st ? fmtH(en - st) : '–';
       const work = kindSel.value === 'work';
       siteSel.disabled = !work;
+      siteSearch.input.disabled = !work;
       const site = siteById.get(Number(siteSel.value));
       const r = work ? rateOf(site) : null;
       rateOut.textContent = r != null ? `${showNum(r)} €/h (vom Kunden ${site?.customer_name ?? ''})` : work ? 'kein Stundensatz beim Kunden' : '–';
@@ -1701,7 +1909,7 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
       h('p', { class: 'hint', style: 'margin:4px 0 0' }, `${user.name} · ${pd.d.toLocaleDateString('de-DE', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' })}`),
       h('div', { class: 'row', style: 'align-items:flex-end' }, field('Start', startIn), field('Ende', endIn), h('div', { style: 'flex:1 1 100px' }, h('label', {}, 'Dauer'), h('div', { style: 'padding:9px 0' }, durOut))),
       field('Art', kindSel),
-      field('Baustelle', siteSel),
+      h('div', {}, h('label', { for: 'e-site' }, 'Baustelle'), siteSearch.input, siteSel),
       h('label', {}, 'Stundensatz'), h('div', { style: 'margin:4px 0 8px' }, rateOut),
       h('label', { for: 'e-desc' }, 'Beschreibung (Notiz zu dieser Baustelle an diesem Tag)'), desc, count,
       h('p', { class: 'hint', style: 'font-size:0.8rem' }, `Erstellt: ${created} – Letzte Änderung: ${changed}`),
@@ -1743,6 +1951,7 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
               if (existing && text) await api(`/notes/${existing.id}`, { method: 'PATCH', body: { text } });
               else if (!existing && text) await api('/notes', { method: 'POST', body: { user_id: user.id, client_id: `chef-${user.id}-${pd.key}-${target}-${Date.now()}`, date: pd.key, site_id: target, text } });
             }
+            rememberSite(siteId);
             d.close();
             route();
           } catch (ex) {
@@ -1814,7 +2023,7 @@ function timelineView(day, siteById, onTrip, onVisit, onBlock) {
     const priv = b.isPrivate ? 'background:#B8BCC2;color:#1B1C1E;' : '';
     const stripeStyle = stripe ? `background:repeating-linear-gradient(135deg,#F5C400 0 12px,${stripe.color} 12px 24px);color:#1B1C1E;` : '';
     const tripNote = b.isPrivate ? ' · Privatfahrt' : stripe ? ` · ${b.stripeNote}` : '';
-    const clickable = onTrip && b.trip ? { class: 'clickable', title: 'Klicken: Fahrt ändern', onclick: () => onTrip(b.trip) } : {};
+    const clickable = onTrip && b.trip ? { class: 'clickable', title: 'Klicken: Fahrt ändern', onclick: () => onTrip(b.trip, b) } : {};
     if (b.gap) {
       box.append(h('div', { class: 'block travel', title: 'Aus Clockodo übernommen: hier ist nichts erfasst', style: `top:${top}px;height:${height}px;background:repeating-linear-gradient(135deg,#E4E6E9 0 8px,#F2F3F4 8px 16px);color:#5A5F66` }, h('div', {}, h('strong', {}, `nicht erfasst · ${dur}`))));
     } else if (b.type === 'travel') {
@@ -1835,7 +2044,7 @@ function timelineView(day, siteById, onTrip, onVisit, onBlock) {
       box.append(
         h(
           'div',
-          { class: `block site${act ? ' striped clickable' : onBlock && b.seg?.id != null ? ' clickable' : ''}`, title: act ? 'Klicken: Abrechnung ändern' : onBlock ? 'Klicken: bearbeiten' : '', onclick: act && onVisit ? () => onVisit(b.seg) : onBlock && b.seg?.id != null ? () => onBlock(b) : null, style: `top:${top}px;height:${height}px;${actStyle}` },
+          { class: `block site${act ? ' striped clickable' : onBlock && b.seg?.id != null ? ' clickable' : ''}`, title: act ? 'Klicken: Abrechnung ändern' : onBlock ? 'Klicken: bearbeiten' : '', onclick: act && onVisit ? () => onVisit(b.seg) : onBlock && b.seg?.id != null ? (e) => onBlock(b, e.currentTarget) : null, style: `top:${top}px;height:${height}px;${actStyle}` },
           h('div', {}, h('strong', { class: act ? 'on-stripe' : '' }, `${act ? act + ' · ' : ''}${name} · ${dur}${billNote}`), height >= 44 ? h('div', { class: 'small' }, `${times}${b.site?.customer_name ? ` · ${b.site.customer_name}` : ''}${b.seg.source === 'auto' ? ' · automatisch' : ''}`) : null),
         ),
       );
@@ -1898,16 +2107,19 @@ function segmentList(day, siteById) {
 }
 
 // Fahrt ändern: Streifen wegnehmen, als Materialfahrt einer Baustelle zuordnen (dem Bauherrn berechnen) oder als Privatfahrt markieren.
-function tripDialog(day, trip, sites) {
+function tripDialog(day, trip, sites, block) {
   const targets = sites.filter((s) => s.kind !== 'haendler' && !s.system && !s.archived);
   const sel = h(
     'select',
     { id: 'trip-site', style: 'max-width:none' },
     ...targets.map((s) => h('option', { value: s.id, selected: s.id === (trip.target?.id ?? trip.auto?.id) }, s.name)),
   );
+  const search = searchSelect(sel, sites);
+  const edge = block ? travelEdge(day, block) : null;
   const err = h('p', { class: 'error' });
   const save = async (body) => {
     try {
+      if (body.site_id) rememberSite(body.site_id);
       await api(`/days/${day.id}/trip-mark`, { method: 'PUT', body: { started_at: trip.key, ...body } });
       d.close();
       route();
@@ -1928,7 +2140,9 @@ function tripDialog(day, trip, sites) {
     h('h2', {}, 'Fahrt ändern'),
     h('p', { class: 'hint' }, state),
     h('label', { for: 'trip-site' }, 'Materialfahrt für Baustelle'),
+    search.input,
     sel,
+    block && !edge ? h('p', { class: 'hint' }, 'Mitten am Tag kann man eine Fahrt nicht löschen. Nicht für den Kunden: „Privatfahrt“.') : null,
     err,
     h(
       'div',
@@ -1937,6 +2151,7 @@ function tripDialog(day, trip, sites) {
       h('button', { onclick: () => save({ mode: 'private' }) }, 'Privatfahrt (grau, nicht für den Kunden)'),
       h('button', { onclick: () => save({ mode: 'normal' }) }, 'Normale Fahrt (ohne Streifen)'),
       trip.mark ? h('button', { onclick: () => save({ mode: 'auto' }) }, 'Zurück auf automatisch') : null,
+      edge ? h('button', { class: 'danger', onclick: () => cutTravel(day, block, edge, d) }, 'Fahrt löschen') : null,
       h('button', { onclick: () => d.close() }, 'Abbrechen'),
     ),
   );
@@ -2020,14 +2235,16 @@ function newBlockDialog(user, day, startMin, sites, done, pre) {
   };
   const kind = h('select', {}, h('option', { value: 'baustelle' }, 'Baustelle'), h('option', { value: 'haendler' }, 'Händler (Baumarkt, Großhandel)'), h('option', { value: 'ort' }, 'Lager / Firma'), h('option', { value: 'break' }, 'Pause'), h('option', { value: 'private' }, 'Privat'));
   const site = h('select', {});
+  const search = searchSelect(site, sites);
   const siteLabel = h('span', {}, 'Baustelle ');
-  const siteRow = h('p', {}, siteLabel, site);
+  const siteRow = h('div', { style: 'margin:12px 0' }, siteLabel, search.input, site);
   const refill = () => {
     const k = kind.value;
     const list = lists[k] ?? [];
     site.replaceChildren(...list.map((x) => h('option', { value: x.id }, x.name)));
     siteLabel.textContent = k === 'haendler' ? 'Händler ' : k === 'ort' ? 'Ort ' : 'Baustelle ';
     siteRow.style.display = lists[k] ? '' : 'none';
+    search.refresh();
   };
   kind.onchange = refill;
   refill();
@@ -2039,8 +2256,21 @@ function newBlockDialog(user, day, startMin, sites, done, pre) {
     end.value = hhmm(pre.endMin);
   }
   const toMs = (v) => new Date(`${date}T${v}`).getTime();
+  // Kein Dienst: nur ein Wort am Tag, ohne Baustelle und ohne Stunden.
+  const markDay = async (k) => {
+    try {
+      await api('/day-marks', { method: 'PUT', body: { user_id: user.id, date, kind: k } });
+      dlg.close();
+      done();
+    } catch (ex) { err.textContent = ex.message; }
+  };
+  const marks = h('div', { class: 'actions', style: 'margin:0 0 10px;align-items:center' },
+    h('span', { class: 'hint' }, 'Kein Dienst:'),
+    ...Object.entries(MARK_NAME).map(([k, l]) => h('button', { class: 'small', type: 'button', onclick: () => markDay(k) }, l)),
+    h('button', { class: 'small', type: 'button', onclick: () => markDay(null), title: 'Das Wort an diesem Tag wieder wegnehmen' }, 'Entfernen'));
   const dlg = openDialog(
     h('h2', {}, `Balken anlegen · ${user.name} · ${date.split('-').reverse().join('.')}`),
+    pre ? null : marks,
     h('p', { class: 'hint' }, pre ? `Kopiert von ${pre.from_name}. Zeit und Baustelle kannst du noch ändern.` : 'Der Balken gehört zur Abrechnung mit dem Kunden. Den Zettel des Mitarbeiters ändert er nicht.'),
     h('p', {}, 'Von ', start, ' bis ', end),
     h('p', {}, 'Art ', kind), siteRow,
@@ -2051,6 +2281,7 @@ function newBlockDialog(user, day, startMin, sites, done, pre) {
           if (!start.value || !end.value) throw new Error('Bitte Von und Bis eintragen');
           if (lists[kind.value] && !site.value) throw new Error('Bitte auswählen, wo der Balken hingehört');
           await api('/segments', { method: 'POST', body: { user_id: user.id, kind: lists[kind.value] ? 'work' : kind.value, site_id: lists[kind.value] ? Number(site.value) : null, started_at: toMs(start.value), ended_at: toMs(end.value) } });
+          if (lists[kind.value]) rememberSite(Number(site.value));
           dlg.close();
           done();
         } catch (ex) { err.textContent = ex.message; }
@@ -2133,12 +2364,13 @@ function addDayDialog(user, date, sites, done) {
   const end = timeIn('16:00');
   const pause = h('input', { type: 'number', min: 0, max: 600, step: 5, value: 45, style: 'width:80px' });
   const site = h('select', {}, ...sites.filter((x) => !x.archived).map((x) => h('option', { value: x.id }, x.name)));
+  const search = searchSelect(site, sites);
   const toMs = (v) => new Date(`${date}T${v}`).getTime();
   const dlg = openDialog(
     h('h2', {}, `Tag nachtragen · ${user.name} · ${date.split('-').reverse().join('.')}`),
     h('p', { class: 'hint' }, 'Beginn, Ende, Pause und Baustelle. Fahrten und weitere Baustellen ergänzt du danach unter „Zettel bearbeiten“.'),
     h('p', {}, 'Beginn ', start, ' Ende ', end, ' Pause (Min) ', pause),
-    h('p', {}, 'Baustelle ', site),
+    h('div', { style: 'margin:12px 0' }, 'Baustelle ', search.input, site),
     err,
     h('div', { class: 'actions' },
       h('button', { class: 'primary', onclick: async () => {
@@ -2149,6 +2381,7 @@ function addDayDialog(user, date, sites, done) {
           const s0 = toMs(start.value);
           const e0 = toMs(end.value);
           await api('/sheets/add-day', { method: 'POST', body: { user_id: user.id, date, start: s0, end: e0, pause_min: Number(pause.value) || 0, lines: [{ kind: 'work', site_id: Number(site.value), from: s0, to: e0 }] } });
+          rememberSite(Number(site.value));
           dlg.close();
           done();
         } catch (ex) { err.textContent = ex.message; }
@@ -2360,9 +2593,9 @@ async function tagesansicht(main, userId, dateStr) {
   const photosFor = (b) => photos.filter((p) => p.taken_at >= b.start && p.taken_at < b.end);
   const dayTools = makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inDay: true });
   const pdDay = { d: new Date(yy, mm - 1, dd), key: date };
-  const dayBlockDialog = (b) => {
+  const dayBlockDialog = (b, node) => {
     const note = b.site && !b.site.system ? noteFor(date, b.site.id) ?? null : null;
-    dayTools.blockDialog(b, pdDay, note, b.site && !b.site.system ? photosFor(b).length : 0);
+    dayTools.blockDialog(b, pdDay, note, b.site && !b.site.system ? photosFor(b).length : 0, node);
   };
   const photoCaption = (p) => `${fmtTime(p.taken_at)}${photoSite(p) ? ' · ' + photoSite(p) : ''}`;
   const photoItems = photos.map((q) => ({ id: q.id, caption: photoCaption(q) }));
@@ -2429,7 +2662,7 @@ async function tagesansicht(main, userId, dateStr) {
                 try { await api(`/days/${d.id}/restore-original`, { method: 'POST' }); route(); } catch (err) { alert(err.message); }
               } }, '↩ Original wiederherstellen')
             : null,
-          timelineView(d, siteById, (trip) => tripDialog(d, trip, sites), (seg) => visitDialog(seg), (b) => dayBlockDialog(b)),
+          timelineView(d, siteById, (trip, b) => tripDialog(d, trip, sites, b), (seg) => visitDialog(seg), (b, node) => dayBlockDialog(b, node)),
           h('details', { style: 'margin:10px 0' }, h('summary', {}, 'Abschnitte als Liste'), segmentList(d, siteById)),
           // Variante C: Der Weg liegt nur im Testmodus (oder bei alten Tagen) auf dem Server.
           d.points.length
@@ -2628,6 +2861,7 @@ async function kunde(main, idArg) {
     h('div', { class: 'actions', style: 'margin-top:12px' },
       b.open_days.length ? h('button', { class: 'primary', onclick: () => (location.hash = `#/woche/${b.open_days[0].users[0].user_id}/${b.open_days[0].date}/${id}`) }, 'Prüfen (Wochenansicht)') : null,
       h('button', { class: 'small', onclick: openReport }, 'Bericht „Noch nicht abgerechnet“'),
+      h('button', { class: 'small', onclick: () => shareDialog(id).catch((e) => alert(e.message)) }, '📷 Fotos für den Bauherrn'),
       h('button', { class: b.open_days.length ? 'small' : 'primary', onclick: markDialog }, 'Bis hier abgerechnet …'),
     ),
     history.length ? h('h2', { style: 'margin-top:18px' }, 'Bisher markiert') : null,
@@ -2667,6 +2901,8 @@ async function woche(main, userArg, dateStr, custArg) {
     api(`/photos?from=${from}&to=${to}&user_id=${user.id}`).catch(() => []),
     api(`/sheets?from=${toDateStr(dates[0])}&to=${toDateStr(dates[6])}&user_id=${user.id}`).catch(() => []),
   ]);
+  const dayMarks = new Map((await api(`/day-marks?user_id=${user.id}&from=${toDateStr(dates[0])}&to=${toDateStr(dates[6])}`).catch(() => [])).map((m) => [m.date, m.kind]));
+  const frames = new Map(); // Tag -> { fs, fe, save } für den Heimfahrt-Vorschlag
   const weekSheet = (await api(`/week-sheets?from=${toDateStr(dates[0])}&to=${toDateStr(dates[0])}&user_id=${user.id}`).catch(() => []))[0] ?? null;
   const siteById = new Map(sites.map((x) => [x.id, x]));
   const rateOf = (site) => customers.find((c) => c.id === site?.customer_id)?.hourly_rate ?? null;
@@ -2751,8 +2987,8 @@ async function woche(main, userArg, dateStr, custArg) {
       h('div', { class: 'wfoot' }, h('span', {}, nPhotos ? `📷 ${nPhotos}` : ''), h('span', {}, dur)),
     );
     if (pcust && !(b.type === 'site' && b.site?.customer_id === cid)) el.style.opacity = '0.3';
-    el.onclick = () => blockDialog(b, pd, note, nPhotos);
-    el.onkeydown = (e) => { if (e.key === 'Enter') blockDialog(b, pd, note, nPhotos); };
+    el.onclick = () => blockDialog(b, pd, note, nPhotos, el);
+    el.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); blockDialog(b, pd, note, nPhotos, el); } };
     return el;
   };
 
@@ -2804,6 +3040,7 @@ async function woche(main, userArg, dateStr, custArg) {
             if (sh) await api(`/sheets/${sh.id}`, { method: 'PUT', body: { start, end, pause_min: sh.pause_min, lines: sh.lines } });
             else await createDay(start, end);
           };
+          frames.set(pd.key, { fs, fe, save: saveFrame });
           const timeDialog = (focus) => {
             const startIn = h('input', { type: 'time', step: 300, value: fmtTime(fs), style: 'width:auto' });
             const endIn = h('input', { type: 'time', step: 300, value: fmtTime(fe), style: 'width:auto' });
@@ -2960,6 +3197,7 @@ async function woche(main, userArg, dateStr, custArg) {
         h('div', { class: 'wsum' }, h('div', { class: 'hint' }, 'Woche'), h('strong', {}, fmtH(totalWork)), totalMoney ? h('div', {}, fmtEuro(totalMoney)) : null),
         ...cols.map(({ pd, i }) => h('div', { class: `wday${pd.key === today ? ' today' : ''}`, onclick: () => { try { sessionStorage.setItem('spur-woche-kunde', cid ? String(cid) : ''); } catch { /* egal */ } location.hash = `#/mitarbeiter/${user.id}/${pd.key}`; }, title: 'Tagesansicht öffnen' },
           h('strong', {}, `${pad2(pd.d.getDate())} ${WEEKDAYS[i]}`),
+          dayMarks.has(pd.key) ? h('div', { class: `daymark ${dayMarks.get(pd.key)}` }, MARK_NAME[dayMarks.get(pd.key)]) : null,
           pd.list.length && !pd.submitted ? h('div', { class: 'hint', style: 'margin:0', title: 'Der Zettel dieses Tages ist noch nicht abgegeben' }, '● nicht abgegeben') : null,
           pcust && pd.blocks.some((b) => b.type === 'site' && b.site?.customer_id === cid)
             ? h('div', { class: 'hint', style: 'margin:0' }, billing.last_upto && pd.key <= billing.last_upto ? '✓ abgerechnet' : '● offen') : null)),
@@ -2968,7 +3206,7 @@ async function woche(main, userArg, dateStr, custArg) {
         hoursCol,
         ...cols.map(({ col }) => col),
         h('div', {}),
-        ...cols.map(({ pd, loose }) => h('div', { class: 'wfootday' },
+        ...cols.map(({ pd, loose }) => h('div', { class: 'wfootday', 'data-date': pd.key },
           pd.list.length ? [
             h('strong', {}, fmtH(pd.work)),
             h('div', {}, `${fmtTime(pd.start)} – ${fmtTime(pd.end)}`),
@@ -3009,6 +3247,11 @@ async function woche(main, userArg, dateStr, custArg) {
       h('strong', {}, `Kopiert: ${BALKEN_CLIP.label} · ${fmtTime(BALKEN_CLIP.start)}–${fmtTime(BALKEN_CLIP.end)} (${BALKEN_CLIP.from_name})`),
       h('span', { class: 'hint', style: 'margin-left:10px' }, BALKEN_CLIP.user_id === user.id ? 'Wechsle zu einem anderen Mitarbeiter und klicke auf eine freie Stelle.' : `Klicke auf eine freie Stelle bei ${user.name}, um den Balken einzufügen.`),
       h('button', { class: 'small', style: 'margin-left:10px', onclick: () => { BALKEN_CLIP = null; route(); } }, 'Verwerfen')));
+  }
+  for (const pd of perDay) {
+    const frame = frames.get(pd.key);
+    const foot = main.querySelector(`.wfootday[data-date="${pd.key}"]`);
+    if (frame && foot) homewayHint(user, pd, frame, foot);
   }
   // Höhe der festen Leiste merken, damit die Wochentage direkt darunter stehen bleiben.
   const bar = main.querySelector('.stickbar');

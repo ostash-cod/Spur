@@ -257,3 +257,23 @@ main.wide .wcard { overflow: visible; }
 .wframe-side { position: absolute; top: 12px; bottom: 12px; width: 9px; pointer-events: auto; cursor: pointer; }
 .wframe-side.left { left: -5px; } .wframe-side.right { right: -5px; }
 .wframe-side:hover { background: rgba(245, 196, 0, 0.8); }
+
+/* Gewählter Balken: alles andere im Nebel, Fenster daneben */
+.wblock.nebel, .timeline .block.nebel { opacity: 0.3 !important; }
+.wblock.gewaehlt, .timeline .block.gewaehlt { opacity: 1 !important; outline: 3px solid #1b1c1e; z-index: 3; }
+dialog.beside::backdrop { background: transparent; }
+dialog.beside { border: 1px solid #1b1c1e; }
+.bdate { margin: 4px 0 0; font-weight: 700; }
+.site-search { display: block; width: 100%; max-width: none; box-sizing: border-box; margin: 4px 0 6px; }
+dialog select[size]:not([size="1"]) { display: block; width: 100%; }
+/* Frei, Urlaub, Krank */
+.daymark { display: inline-block; margin: 2px 0; padding: 1px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; background: #dbe8ff; color: #16305e; }
+.daymark.urlaub { background: #d9f2d9; color: #1d4d1d; }
+.daymark.krank { background: #fde0e0; color: #7a1f1f; }
+.heim { margin-top: 6px; }
+/* Foto-Link */
+.share-grid { display: flex; flex-wrap: wrap; gap: 8px; max-height: 40vh; overflow: auto; margin: 8px 0; }
+.share-grid label { display: block; margin: 0; font-size: 0.75rem; text-align: center; cursor: pointer; }
+.share-grid img { display: block; width: 100px; height: 75px; object-fit: cover; border-radius: 6px; background: #eee; }
+.share-grid input { width: auto; }
+.share-grid label:has(input:not(:checked)) img { opacity: 0.3; }

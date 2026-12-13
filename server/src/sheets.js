@@ -49,10 +49,27 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     return JSON.stringify(d);
   }
 
+  // Firmenregel: Der Tag endet bei der Abfahrt vom Lager oder von der Firma nach Hause. Die Abschnitte bleiben wie abgegeben.
+  function endAtBase(data) {
+    const d = JSON.parse(data);
+    const lines = [...d.lines].sort((a, b) => a.from - b.from);
+    const i = lines.findLastIndex((l) => l.kind !== 'travel');
+    const last = lines[i];
+    if (i < 0 || i === lines.length - 1 || last.kind !== 'work' || last.site_id == null) return data;
+    if (!db.prepare('SELECT system FROM sites WHERE id = ?').get(last.site_id)?.system) return data;
+    if (last.to >= d.end || last.to <= d.start) return data;
+    if (d.pause_min === pauseRule(d.end - d.start)) {
+      const brk = d.lines.filter((l) => l.kind === 'break').reduce((a, l) => a + (l.to - l.from), 0);
+      d.pause_min = Math.min(d.pause_min, Math.round(Math.max(pauseRule(last.to - d.start), Math.floor(brk / 60000)) / 5) * 5);
+    }
+    d.end = last.to;
+    return JSON.stringify(d);
+  }
+
   app.post('/api/sheets', { preHandler: requireUser }, async (req, reply) => {
     const v = validate(req.body ?? {});
     if (v.error) return reply.code(400).send({ error: v.error });
-    v.data = startAtSeven(v.date, v.data);
+    v.data = endAtBase(startAtSeven(v.date, v.data));
     if (!touchWeek(db, req.user.id, v.date)) return reply.code(409).send({ error: 'Diese Woche ist bestätigt und gesperrt' });
     // Der Chef hat den Tag schon gemacht (nachgetragen oder aus den Balken): die Fassung des Mitarbeiters wird daneben gelegt, der Chef wählt.
     const ex = db.prepare('SELECT id, data FROM sheets WHERE user_id = ? AND date = ?').get(req.user.id, v.date);
