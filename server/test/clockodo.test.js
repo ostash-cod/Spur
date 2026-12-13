@@ -125,3 +125,32 @@ test('Clockodo: letzte Übernahme zurücknehmen, nur was sie angelegt hat', asyn
   assert.equal(count('days'), 1);
   assert.equal((await call('POST', '/api/import/clockodo/undo', {})).statusCode, 404);
 });
+
+test('Clockodo gilt: eigene Balken beim Kunden weg, Fahrt gekürzt, anderer Kunde bleibt, Rückgängig holt alles zurück', async () => {
+  const { db, boss, site, call } = await setup();
+  const t = (hm) => berlinMs('2026-10-21', hm);
+  const other = Number(db.prepare("INSERT INTO customers (name, address, hourly_rate) VALUES ('Vahl', 'x', 55)").run().lastInsertRowid);
+  const otherSite = Number(db.prepare("INSERT INTO sites (customer_id, name, color) VALUES (?, 'Vahl', '#111111')").run(other).lastInsertRowid);
+  const day = Number(db.prepare('INSERT INTO days (user_id, client_id, started_at, ended_at) VALUES (?, ?, ?, ?)').run(boss.id, 'spur-21', t('07:00'), t('18:00')).lastInsertRowid);
+  const seg = (s, kind, a, z) => Number(db.prepare("INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at, source) VALUES (?, ?, ?, ?, ?, ?, 'auto')").run(day, `a-${a}-${kind}`, s, kind, t(a), t(z)).lastInsertRowid);
+  seg(null, 'travel', '10:00', '10:30'); // ragt in die Clockodo-Zeit ab 10:17
+  seg(site, 'work', '15:00', '16:00'); // beim Kunden, außerhalb der Clockodo-Zeit
+  seg(otherSite, 'work', '12:00', '13:00'); // anderer Kunde, mitten in 10:17–13:25
+  const own = () => db.prepare('SELECT site_id, kind, started_at, ended_at FROM segments WHERE day_id = ? AND deleted_at IS NULL ORDER BY started_at').all(day).map((r) => ({ ...r }));
+  const before = own();
+  const prev = (await call('POST', '/api/import/clockodo/preview', { name: 'x.csv', data: b64(CSV) })).json();
+  const r = (await call('POST', '/api/import/clockodo/apply', { entries: prev.entries, names: prev.names, customers: prev.customers, override: true })).json();
+  assert.equal(r.skipped.length, 0);
+  assert.equal(r.cut, 2);
+  assert.deepEqual(r.clipped.map((x) => [x.start, x.minutes, x.site]), [['10:17', 60, 'Vahl']]);
+  assert.deepEqual(own().map((s) => [s.kind, s.started_at, s.ended_at]), [['travel', t('10:00'), t('10:17')], ['work', t('12:00'), t('13:00')]]);
+  const clk = db.prepare("SELECT s.started_at, s.ended_at FROM segments s JOIN days d ON d.id = s.day_id WHERE d.user_id = ? AND d.client_id = 'clk-day-2026-10-21' ORDER BY s.started_at").all(boss.id).map((x) => [x.started_at, x.ended_at]);
+  assert.deepEqual(clk, [[t('08:20'), t('08:51')], [t('10:17'), t('12:00')], [t('13:00'), t('13:25')]]);
+  // nochmal übernehmen ändert nichts
+  const n = db.prepare('SELECT COUNT(*) AS n FROM segments').get().n;
+  await call('POST', '/api/import/clockodo/apply', { entries: prev.entries, names: prev.names, customers: prev.customers, override: true });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM segments').get().n, n);
+  await call('POST', '/api/import/clockodo/undo', {});
+  assert.deepEqual(own(), before);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM day_originals').get().n, 0);
+});

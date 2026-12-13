@@ -3558,6 +3558,7 @@ function clockodoCard() {
   };
   fileIn.addEventListener('change', () => fileIn.files[0] && read(fileIn.files[0]));
   const showPreview = (r) => {
+    const winsBox = h('input', { type: 'checkbox', id: 'clk-gilt' });
     const userSel = (name) => h('select', { 'data-name': name, style: 'width:auto' }, h('option', { value: '' }, '– wählen –'), ...r.users.map((u) => h('option', { value: u.id, selected: u.id === r.names[name] }, u.name)));
     const siteSel = (cust) => h('select', { 'data-cust': cust, style: 'width:auto' }, h('option', { value: '' }, '– Baustelle wählen –'), ...r.sites.map((x) => h('option', { value: x.id, selected: x.id === r.customers[cust] }, `${x.name}${x.customer_name ? ' · ' + x.customer_name : ''}`)));
     const nameSels = Object.keys(r.names).map(userSel);
@@ -3574,15 +3575,19 @@ function clockodoCard() {
         h('table', {}, h('thead', {}, h('tr', {}, ...['Datum', 'Start', 'Ende', 'Mitarbeiter', 'Kunde', 'Beschreibung'].map((t) => h('th', {}, t)))),
           h('tbody', {}, ...r.entries.map((e) => h('tr', {}, h('td', {}, fmtD(e.date)), h('td', {}, e.start), h('td', {}, e.end), h('td', {}, e.employee), h('td', {}, e.customer), h('td', { style: 'white-space:pre-line;font-size:0.85rem' }, e.text)))))),
       h('p', { class: 'hint' }, 'Die Zuordnung wird gemerkt. Dieselbe Datei zweimal übernehmen legt nichts doppelt an. Einträge, die sich mit einer Spur-Aufzeichnung überschneiden, werden ausgelassen.'),
+      h('label', { class: 'check' }, winsBox, 'Clockodo gilt: nichts auslassen. Beim Kunden aus der Datei zählen dann nur die Clockodo-Zeiten, eigene Spur-Balken dort werden ausgeblendet. Andere Kunden bleiben.'),
       h('div', { class: 'actions' }, h('button', { class: 'primary', type: 'button', onclick: async (ev) => {
         const names = Object.fromEntries(nameSels.map((x) => [x.dataset.name, x.value ? Number(x.value) : null]));
         const customers = Object.fromEntries(custSels.map((x) => [x.dataset.cust, x.value ? Number(x.value) : null]));
         ev.target.disabled = true;
         try {
-          const res = await api('/import/clockodo/apply', { method: 'POST', body: { entries: r.entries, names, customers } });
+          const res = await api('/import/clockodo/apply', { method: 'POST', body: { entries: r.entries, names, customers, override: winsBox.checked } });
           status.className = 'hint ok';
-          status.textContent = `Übernommen: ${res.made} Einträge.${res.skipped.length ? ` Ausgelassen: ${res.skipped.length}.` : ''} Sie stehen jetzt in der Wochenansicht.`;
-          preview.replaceChildren(...(res.skipped.length ? [h('p', { class: 'warn' }, 'Ausgelassen:'), h('ul', {}, ...res.skipped.map((x) => h('li', {}, `${fmtD(x.date)} ${x.start}–${x.end} ${x.employee}: ${x.why}`)))] : []));
+          status.textContent = `Übernommen: ${res.made} Einträge.${res.skipped.length ? ` Ausgelassen: ${res.skipped.length}.` : ''} Sie stehen jetzt in der Wochenansicht.${res.cut ? ` ${res.cut} eigene Spur-Balken ausgeblendet oder gekürzt.` : ''}`;
+          preview.replaceChildren(
+            ...(res.skipped.length ? [h('p', { class: 'warn' }, 'Ausgelassen:'), h('ul', {}, ...res.skipped.map((x) => h('li', {}, `${fmtD(x.date)} ${x.start}–${x.end} ${x.employee}: ${x.why}`)))] : []),
+            ...(res.clipped?.length ? [h('p', { class: 'warn' }, 'Gekürzt, weil du in der Zeit bei einem anderen Kunden warst:'), h('ul', {}, ...res.clipped.map((x) => h('li', {}, `${fmtD(x.date)} ${x.start}–${x.end} ${x.employee}: ${x.minutes} Minuten bei ${x.site}`)))] : []),
+          );
           fileIn.value = '';
           showLast();
         } catch (ex) {
@@ -3598,7 +3603,7 @@ function clockodoCard() {
     const last = (await api('/import/clockodo/last').catch(() => null))?.last;
     lastBox.replaceChildren(...(last ? [h('p', { style: 'margin:12px 0 4px' }, `Letzte Übernahme: ${fmtDateTime(last.created_at)}, ${last.count} Einträge. `,
       h('button', { class: 'small danger', type: 'button', id: 'clk-undo', onclick: async () => {
-        if (!confirm(`Die letzte Übernahme rückgängig machen?\n\n${last.count} Balken aus Clockodo und ihre Beschreibungen werden gelöscht, auch wenn du sie danach geändert hast. Deine anderen Zeiten bleiben. Zettel, die du danach angelegt hast, bleiben auch.`)) return;
+        if (!confirm(`Die letzte Übernahme rückgängig machen?\n\n${last.count} Balken aus Clockodo und ihre Beschreibungen werden gelöscht, auch wenn du sie danach geändert hast. Ausgeblendete Spur-Balken kommen zurück. Deine anderen Zeiten bleiben. Zettel, die du danach angelegt hast, bleiben auch.`)) return;
         try {
           const res = await api('/import/clockodo/undo', { method: 'POST', body: {} });
           status.className = 'hint ok';
