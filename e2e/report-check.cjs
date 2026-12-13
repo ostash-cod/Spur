@@ -62,9 +62,13 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   ok(await page.isVisible('label:has-text("Baustelle im Kopf") input') && await page.isVisible('label:has-text("Kunde im Kopf") input'), 'Haken „Baustelle im Kopf“ und „Kunde im Kopf“ sichtbar');
   await page.waitForFunction(() => document.querySelector('iframe').src.startsWith('blob:'));
   ok(true, 'Vorschau-Fenster zeigt das PDF');
-  // Haken ändern, während die Vorschau offen ist: sie lädt sich von selbst neu.
-  const [auto] = await Promise.all([page.waitForResponse((r) => r.url().includes('/api/reports/customer')), page.uncheck('label:has-text("Notiz") input')]);
-  ok(JSON.parse(auto.request().postData()).options.note === false || JSON.stringify(JSON.parse(auto.request().postData()).options).includes('false'), 'Vorschau aktualisiert sich beim Haken');
+  // Haken ändern, während die Vorschau offen ist: nichts springt, erst der Knopf lädt neu.
+  const srcBefore = await page.getAttribute('iframe', 'src');
+  await page.uncheck('label:has-text("Notiz") input');
+  await page.waitForTimeout(900);
+  ok((await page.getAttribute('iframe', 'src')) === srcBefore && await page.isVisible('#rb-neu-laden'), 'Haken ändern lädt nicht von selbst, Knopf erscheint');
+  const [again] = await Promise.all([page.waitForResponse((r) => r.url().includes('/api/reports/customer')), page.click('#rb-neu-laden')]);
+  ok(again.status() === 200 && await page.locator('#rb-neu-laden').isHidden(), 'Knopf lädt neu und verschwindet');
   await page.click('button:has-text("Vorschau schließen")');
   await page.waitForFunction(() => !document.querySelector('iframe').offsetParent);
   ok(true, 'Vorschau lässt sich schließen');

@@ -440,6 +440,7 @@ async function berichte(main) {
       const all = (name, on) => {
         for (const d of days) if (d.persons.includes(name)) set(`${d.date}|${name}`, on);
         for (const box of travelDaysBox.querySelectorAll('input[data-name]')) if (box.dataset.name === name) box.checked = on;
+        markStale();
       };
       travelDaysBox.replaceChildren(
         h('div', { class: 'hint', style: 'margin:0 0 4px' }, 'Anfahrt berechnen für (Haken weg = diese Person zählt an dem Tag nicht; ist niemand angehakt, steht der Tag mit 0 im Bericht):'),
@@ -483,7 +484,12 @@ async function berichte(main) {
     return { blob: await res.blob(), name: name ? decodeURIComponent(name) : 'Stundennachweis.pdf' };
   }
 
+  // Bei offener Vorschau lädt nichts von selbst neu (die Ansicht spränge wieder nach oben). Stattdessen erscheint ein Knopf.
+  const reloadBtn = h('button', { type: 'button', class: 'primary small', id: 'rb-neu-laden', style: 'display:none', onclick: () => run(false) }, '↻ Vorschau neu laden');
+  const markStale = () => { if (previewBox.style.display !== 'none') reloadBtn.style.display = ''; };
+
   const run = async (download) => {
+    if (!download) reloadBtn.style.display = 'none';
     status.className = 'hint';
     status.textContent = 'Erstellt den Bericht …';
     const forCustomer = customerSel.value;
@@ -512,8 +518,9 @@ async function berichte(main) {
     }
   };
 
-  // Vorschau mit Kreuz zum Schließen. Ist sie offen, aktualisiert sie sich bei jeder Änderung der Haken und Felder.
+  // Vorschau mit Kreuz zum Schließen.
   const closePreview = () => {
+    reloadBtn.style.display = 'none';
     previewBox.style.display = 'none';
     frame.removeAttribute('src');
     formCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -523,6 +530,7 @@ async function berichte(main) {
     { class: 'card', style: 'display:none;padding-top:10px' },
     h('div', { class: 'actions', style: 'justify-content:space-between;align-items:center;margin-bottom:8px' },
       h('h2', { style: 'margin:0' }, 'Vorschau'),
+      reloadBtn,
       h('button', { type: 'button', class: 'small', 'aria-label': 'Vorschau schließen', onclick: closePreview }, '✕ Vorschau schließen'),
     ),
     frame,
@@ -609,7 +617,8 @@ async function berichte(main) {
       previewBox.style.display = 'block';
       frame.style.display = 'none';
     }
-    refreshTimer = setTimeout(() => run(false), 400);
+    if (e.target === customerSel) refreshTimer = setTimeout(() => run(false), 400);
+    else markStale();
   };
   let formCard;
 
