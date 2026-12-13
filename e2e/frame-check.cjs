@@ -45,6 +45,11 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   await page.click('.wframe-make'); await page.waitForTimeout(800);
   const sh2 = (await (await fetch(base + `/api/sheets?from=${date}&to=${date}&user_id=${w.user.id}`, { headers: { Authorization: `Bearer ${boss}` } })).json())[0];
   ok(!!sh2 && (await page.locator('.wframe:not(.prev)').count()) === 1, 'Klick auf "Zettel anlegen" macht aus der Vorschau einen Zettel');
+  // Griff kurz anfassen ohne Änderung: Rahmen darf nicht gelb bleiben
+  const g = await page.locator('.wframe-grip').last().boundingBox();
+  await page.mouse.move(g.x + g.width / 2, g.y + 6); await page.mouse.down(); await page.mouse.move(g.x + g.width / 2, g.y + 8); await page.mouse.up();
+  await page.waitForTimeout(500);
+  ok((await page.locator('.wframe.snapped').count()) === 0, 'Rahmen bleibt nach dem Loslassen nicht gelb');
   ok(errors.length === 0, 'keine Fehler im Browser ' + errors.join('; '));
   await browser.close();
 })().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => srv && srv.kill());

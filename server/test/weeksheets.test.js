@@ -236,3 +236,26 @@ test('Zettel für einen Tag aus den Balken, mit eigenem Beginn und Ende (Klick a
   assert.equal(sh.end, Date.UTC(2026, 10, 11, 14, 0));
   assert.equal(db.prepare('SELECT COUNT(*) c FROM sheets').get().c, 1);
 });
+
+test('Abgegebener Tag zählt ab 07:00; Abschnitte und Kilometer bleiben, späterer Beginn bleibt', async () => {
+  const db = openDb(':memory:');
+  const w = createUser(db, { name: 'Mitarbeiter' });
+  const app = await buildApp({ db });
+  const t = (await app.inject({ method: 'POST', url: '/api/login', payload: { code: w.code } })).json().token;
+  const at = (day, h, m) => Date.UTC(2026, 10, day, h - 1, m); // Ortszeit im November
+  const send = async (day, start, end, pause_min) => {
+    const date = `2026-11-${day}`;
+    const lines = [{ kind: 'travel', site_id: null, from: start, to: start + 1800000, km: 20, vehicle: 'privat' }];
+    const r = await app.inject({ method: 'POST', url: '/api/sheets', headers: { authorization: `Bearer ${t}` }, payload: { date, start, end, pause_min, lines } });
+    assert.equal(r.statusCode, 200);
+    return JSON.parse(db.prepare('SELECT data FROM sheets WHERE date = ?').get(date).data);
+  };
+  const a = await send(16, at(16, 6, 15), at(16, 16, 10), 45);
+  assert.equal(a.start, at(16, 7, 0));
+  assert.equal(a.lines[0].from, at(16, 6, 15));
+  assert.equal(a.lines[0].km, 20);
+  assert.equal(a.pause_min, 45);
+  assert.equal((await send(17, at(17, 6, 20), at(17, 14, 20), 45)).pause_min, 30); // 8:00 -> 7:20, unter 7,5 h
+  assert.equal((await send(18, at(18, 9, 0), at(18, 15, 0), 30)).start, at(18, 9, 0));
+  assert.equal((await send(19, at(19, 4, 0), at(19, 12, 0), 45)).start, at(19, 4, 0));
+});

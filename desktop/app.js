@@ -2780,6 +2780,7 @@ async function woche(main, userArg, dateStr, custArg) {
         if (!locked) {
           // Haltepunkte ("Magnet"): Grenzen der Balken dieses Tages. Wer nah daran loslässt, landet genau dort.
           const snapPts = [...new Set(pd.blocks.flatMap((x) => [x.start, x.end]).map((ms) => Math.round(ms / 300000) * 300000))];
+          snapPts.push(new Date(pd.d.getFullYear(), pd.d.getMonth(), pd.d.getDate(), 7).getTime()); // 7 Uhr rastet immer ein
           const SNAP_PX = 10;
           const createDay = async (start, end) => {
             await api('/sheets/from-bars', { method: 'POST', body: { user_id: user.id, week_start: toDateStr(dates[0]), date: pd.key, start, end } });
@@ -2806,6 +2807,7 @@ async function woche(main, userArg, dateStr, custArg) {
               };
               const up = async () => {
                 document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up);
+                frame.classList.remove('snapped'); // sonst bleibt der Rahmen gelb, wenn sich nichts geändert hat
                 if (curS === fs && curE === fe) return;
                 try {
                   if (sh) await api(`/sheets/${sh.id}`, { method: 'PUT', body: { start: curS, end: curE, pause_min: sh.pause_min, lines: sh.lines } });

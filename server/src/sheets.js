@@ -34,9 +34,25 @@ export function registerSheetRoutes(app, { db, requireUser, requireAdmin }) {
     return { date: b.date, data: JSON.stringify({ start: b.start, end: b.end, pause_min: pause, lines }) };
   }
 
+  // Firmenregel: Treffpunkt ist um 7 Uhr. Ein abgegebener Tag mit Beginn zwischen 05:00 und 07:30 zählt ab 07:00.
+  // Die Abschnitte (mit Kilometern) bleiben wie abgegeben. Früher oder später setzt der Chef am Desktop (Rahmen ziehen).
+  function startAtSeven(date, data) {
+    const d = JSON.parse(data);
+    const seven = localMs(date, 7, 0);
+    if (d.start === seven || d.start < localMs(date, 5, 0) || d.start > seven + 30 * 60000 || d.end <= seven) return data;
+    // Pause nach Regel neu rechnen, wenn sie nur wegen der früheren Zeit höher war. Eine selbst eingetragene Pause bleibt.
+    if (d.pause_min === pauseRule(d.end - d.start)) {
+      const brk = d.lines.filter((l) => l.kind === 'break').reduce((a, l) => a + (l.to - l.from), 0);
+      d.pause_min = Math.min(d.pause_min, Math.round(Math.max(pauseRule(d.end - seven), Math.floor(brk / 60000)) / 5) * 5);
+    }
+    d.start = seven;
+    return JSON.stringify(d);
+  }
+
   app.post('/api/sheets', { preHandler: requireUser }, async (req, reply) => {
     const v = validate(req.body ?? {});
     if (v.error) return reply.code(400).send({ error: v.error });
+    v.data = startAtSeven(v.date, v.data);
     if (!touchWeek(db, req.user.id, v.date)) return reply.code(409).send({ error: 'Diese Woche ist bestätigt und gesperrt' });
     // Der Chef hat den Tag schon gemacht (nachgetragen oder aus den Balken): die Fassung des Mitarbeiters wird daneben gelegt, der Chef wählt.
     const ex = db.prepare('SELECT id, data FROM sheets WHERE user_id = ? AND date = ?').get(req.user.id, v.date);
