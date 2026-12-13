@@ -250,3 +250,10 @@ main.wide .wcard { overflow: visible; }
 .side-prev { left: 246px; }
 .side-next { right: 10px; }
 @media (max-width: 760px) { .side-prev { left: 4px; } }
+
+/* Rahmen anklicken: Fenster zum Eintippen der Zeit */
+.wframe-t, .wframe-b { pointer-events: auto; cursor: pointer; z-index: 21; }
+.wframe-t:hover, .wframe-b:hover { background: #F5C400; color: #111; }
+.wframe-side { position: absolute; top: 12px; bottom: 12px; width: 9px; pointer-events: auto; cursor: pointer; }
+.wframe-side.left { left: -5px; } .wframe-side.right { right: -5px; }
+.wframe-side:hover { background: rgba(245, 196, 0, 0.8); }

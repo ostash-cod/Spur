@@ -2781,20 +2781,65 @@ async function woche(main, userArg, dateStr, custArg) {
           // Haltepunkte ("Magnet"): Grenzen der Balken dieses Tages. Wer nah daran loslässt, landet genau dort.
           const snapPts = [...new Set(pd.blocks.flatMap((x) => [x.start, x.end]).map((ms) => Math.round(ms / 300000) * 300000))];
           snapPts.push(new Date(pd.d.getFullYear(), pd.d.getMonth(), pd.d.getDate(), 7).getTime()); // 7 Uhr rastet immer ein
-          const SNAP_PX = 10;
+          const SNAP_PX = 4; // klein, damit jeder 5-Minuten-Schritt erreichbar bleibt (auch 15:00 neben einem Balken bis 14:55)
           const createDay = async (start, end) => {
             await api('/sheets/from-bars', { method: 'POST', body: { user_id: user.id, week_start: toDateStr(dates[0]), date: pd.key, start, end } });
           };
+          // Fenster zum Eintippen: Klick auf den Rahmenrand, die Uhrzeit oder den Griff. Enter speichert.
+          const saveFrame = async (start, end) => {
+            if (sh) await api(`/sheets/${sh.id}`, { method: 'PUT', body: { start, end, pause_min: sh.pause_min, lines: sh.lines } });
+            else await createDay(start, end);
+          };
+          const timeDialog = (focus) => {
+            const startIn = h('input', { type: 'time', step: 300, value: fmtTime(fs), style: 'width:auto' });
+            const endIn = h('input', { type: 'time', step: 300, value: fmtTime(fe), style: 'width:auto' });
+            const err = h('p', { class: 'error' });
+            const toMs = (v) => new Date(`${pd.key}T${v}`).getTime();
+            const dlg = openDialog(
+              h('h2', {}, `Bezahlte Zeit · ${user.name} · ${pd.key.split('-').reverse().join('.')}`),
+              h('form', { novalidate: true, onsubmit: async (e) => {
+                e.preventDefault();
+                try {
+                  if (!startIn.value || !endIn.value) throw new Error('Bitte Beginn und Ende eintragen');
+                  const s = toMs(startIn.value), en = toMs(endIn.value);
+                  if (en <= s) throw new Error('Das Ende muss nach dem Beginn liegen');
+                  await saveFrame(s, en);
+                  dlg.close();
+                  route();
+                } catch (ex) { err.textContent = ex.message; }
+              } },
+              h('p', {}, 'Beginn ', startIn, ' Ende ', endIn),
+              h('p', { class: 'hint' }, 'Enter = speichern, Esc = abbrechen'),
+              err,
+              h('div', { class: 'actions' },
+                h('button', { class: 'primary', type: 'submit' }, 'Speichern'),
+                h('button', { type: 'button', onclick: () => dlg.close() }, 'Abbrechen'))),
+            );
+            (focus === 'top' ? startIn : endIn).focus();
+          };
+          const clickOpens = (el, edge) => el.addEventListener('click', (e) => { e.stopPropagation(); timeDialog(edge); });
+          clickOpens(frame.querySelector('.wframe-t'), 'top');
+          clickOpens(frame.querySelector('.wframe-b'), 'bottom');
+          for (const side of ['left', 'right']) {
+            const strip = h('div', { class: `wframe-side ${side}`, title: 'Klicken: Zeit eintippen' });
+            clickOpens(strip, 'bottom');
+            frame.append(strip);
+          }
           for (const edge of ['top', 'bottom']) {
-            const hd = h('div', { class: `wframe-h ${edge}`, title: edge === 'top' ? 'Beginn ziehen' : 'Ende ziehen' }, h('span', { class: 'wframe-grip' }, '≡'));
+            const hd = h('div', { class: `wframe-h ${edge}`, title: edge === 'top' ? 'Beginn: ziehen oder anklicken' : 'Ende: ziehen oder anklicken' }, h('span', { class: 'wframe-grip' }, '≡'));
             hd.addEventListener('click', (e) => e.stopPropagation());
             hd.addEventListener('mousedown', (e) => {
               e.preventDefault(); e.stopPropagation();
               const base = new Date(pd.d.getFullYear(), pd.d.getMonth(), pd.d.getDate(), h0).getTime();
               const colTop = col.getBoundingClientRect().top;
               let curS = fs, curE = fe;
+              const downY = e.clientY;
+              const grab = downY - colTop - yOf(edge === 'top' ? fs : fe, pd.d); // Griff nicht an die Maus springen lassen
+              let dragged = false;
               const move = (ev) => {
-                const py = ev.clientY - colTop;
+                if (!dragged && Math.abs(ev.clientY - downY) < 4) return; // Wackeln beim Klicken ist kein Ziehen
+                dragged = true;
+                const py = ev.clientY - colTop - grab;
                 let ms = base + Math.round((py / WEEK_PX_PER_MIN) / 5) * 5 * 60000;
                 let best = null;
                 for (const pt of snapPts) { const d = Math.abs(yOf(pt, pd.d) - py); if (d <= SNAP_PX && (best == null || d < best.d)) best = { d, pt }; }
@@ -2808,10 +2853,10 @@ async function woche(main, userArg, dateStr, custArg) {
               const up = async () => {
                 document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up);
                 frame.classList.remove('snapped'); // sonst bleibt der Rahmen gelb, wenn sich nichts geändert hat
+                if (!dragged) { timeDialog(edge); return; }
                 if (curS === fs && curE === fe) return;
                 try {
-                  if (sh) await api(`/sheets/${sh.id}`, { method: 'PUT', body: { start: curS, end: curE, pause_min: sh.pause_min, lines: sh.lines } });
-                  else await createDay(curS, curE);
+                  await saveFrame(curS, curE);
                 } catch (ex) { alert(ex.message); }
                 route();
               };

@@ -50,6 +50,19 @@ const ok = (cond, msg) => { console.log(cond ? 'OK  ' : 'FEHLER', msg); if (!con
   await page.mouse.move(g.x + g.width / 2, g.y + 6); await page.mouse.down(); await page.mouse.move(g.x + g.width / 2, g.y + 8); await page.mouse.up();
   await page.waitForTimeout(500);
   ok((await page.locator('.wframe.snapped').count()) === 0, 'Rahmen bleibt nach dem Loslassen nicht gelb');
+  await page.keyboard.press('Escape'); await page.waitForTimeout(300); // kurzes Anfassen = Klick, öffnet das Fenster
+  // Klick auf die Uhrzeit am Rahmen: Fenster, Zeit eintippen, Enter speichert
+  const zettel = async () => (await (await fetch(base + `/api/sheets?from=${date}&to=${date}&user_id=${w.user.id}`, { headers: { Authorization: `Bearer ${boss}` } })).json())[0];
+  await page.click('.wframe-b'); await page.waitForSelector('dialog[open] input[type=time]');
+  ok((await page.locator('dialog[open]').count()) === 1, 'Klick auf die Uhrzeit öffnet nur das Zeit-Fenster');
+  await page.keyboard.type('1550'); await page.keyboard.press('Enter'); await page.waitForTimeout(800);
+  ok((await zettel()).end === d(15, 50), 'Eintippen 15:50 und Enter speichert: ' + new Date((await zettel()).end).toTimeString().slice(0, 5));
+  await page.locator('.wframe-side.left').click(); await page.waitForSelector('dialog[open] input[type=time]');
+  await page.locator('dialog[open] input[type=time]').last().fill('15:00'); await page.keyboard.press('Enter'); await page.waitForTimeout(800);
+  ok((await zettel()).end === d(15, 0), 'Klick auf den linken Rand, 15:00, Enter');
+  await page.locator('.wframe-grip').first().click(); await page.waitForSelector('dialog[open] input[type=time]');
+  await page.keyboard.press('Escape'); await page.waitForTimeout(300);
+  ok((await zettel()).start === d(7, 0) && (await page.locator('dialog[open]').count()) === 0, 'Klick auf den Griff öffnet das Fenster, Esc ändert nichts');
   ok(errors.length === 0, 'keine Fehler im Browser ' + errors.join('; '));
   await browser.close();
 })().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => srv && srv.kill());
