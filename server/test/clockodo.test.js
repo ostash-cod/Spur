@@ -104,3 +104,24 @@ test('Clockodo: Excel-Datei wird genauso gelesen', async () => {
   const r = (await call('POST', '/api/import/clockodo/preview', { name: 'export.xlsx', data: buf.toString('base64') })).json();
   assert.deepEqual(r.entries, [{ date: '2026-10-19', start: '08:04', end: '11:23', employee: 'Serhii Sokolik', customer: 'Max Muster', text: 'Wände verputzt.' }]);
 });
+
+test('Clockodo: letzte Übernahme zurücknehmen, nur was sie angelegt hat', async () => {
+  const { db, call, wt } = await setup();
+  const prev = (await call('POST', '/api/import/clockodo/preview', { name: 'x.csv', data: b64(CSV) })).json();
+  const apply = () => call('POST', '/api/import/clockodo/apply', { entries: prev.entries, names: prev.names, customers: prev.customers });
+  const count = (t) => db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n;
+  assert.equal((await call('GET', '/api/import/clockodo/last')).json().last, null);
+  assert.equal((await apply()).statusCode, 200);
+  assert.equal(count('segments'), 5);
+  await apply(); // nochmal dieselbe Datei: keine neue Übernahme
+  assert.equal((await call('GET', '/api/import/clockodo/last')).json().last.count, 5);
+  assert.equal((await call('POST', '/api/import/clockodo/undo', {}, wt)).statusCode, 403);
+  // Ein eigener Balken an einem übernommenen Tag bleibt, der Tag auch.
+  const day = db.prepare('SELECT * FROM days ORDER BY id LIMIT 1').get();
+  db.prepare("INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at, source) VALUES (?, 'chef-x', NULL, 'break', ?, ?, 'manual')").run(day.id, day.started_at, day.started_at + 600000);
+  assert.equal((await call('POST', '/api/import/clockodo/undo', {})).json().removed, 5);
+  assert.equal(count('segments'), 1);
+  assert.equal(count('notes'), 0);
+  assert.equal(count('days'), 1);
+  assert.equal((await call('POST', '/api/import/clockodo/undo', {})).statusCode, 404);
+});

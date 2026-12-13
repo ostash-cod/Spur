@@ -125,3 +125,26 @@ test('Foto-Link: nur ausgewählte Fotos, ohne Anmeldung, sperrbar, läuft ab', a
   assert.equal((await env.call('GET', `/f/${made.token}`)).statusCode, 404);
   assert.equal((await env.call('GET', `/f/${made.token}/${a}`)).statusCode, 404);
 });
+
+test('Bericht: Anfahrt pro Person, ohne Haken steht der Tag mit 0 da', async () => {
+  const fetchImpl = async () => ({ ok: true, json: async () => ({ routes: [{ distanceMeters: 10000, duration: '1800s' }] }) });
+  const { db, w, w2, day, site } = await setup(fetchImpl);
+  const { buildCustomerReport } = await import('../src/report-routes.js');
+  const cust = Number(db.prepare("INSERT INTO customers (name, hourly_rate) VALUES ('Huber', 60)").run().lastInsertRowid);
+  db.prepare('UPDATE sites SET customer_id = ? WHERE id = ?').run(cust, site);
+  db.exec('CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  db.prepare("INSERT INTO secrets (name, value) VALUES ('google_maps_key', 'x')").run();
+  day(w.id, [[site, t0, t0 + 8 * H]], t0, t0 + 8 * H);
+  day(w2.id, [[site, t0, t0 + 8 * H]], t0, t0 + 8 * H);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = fetchImpl;
+  try {
+    const run = async (skip) => (await buildCustomerReport(db, { customer_id: cust, type: 'range', from: '2026-11-09', to: '2026-11-09', options: { travel: true, travel_skip_persons: skip } })).model.travel;
+    let t = await run([]);
+    assert.deepEqual([t.days[0].persons, t.days[0].timeAmount, t.days[0].km], [2, 120, 20]);
+    t = await run(['2026-11-09|Misha']);
+    assert.deepEqual([t.days[0].persons, t.days[0].timeAmount, t.days[0].km], [1, 60, 20]);
+    t = await run(['2026-11-09|Misha', '2026-11-09|Sergei']);
+    assert.deepEqual([t.days.length, t.days[0].persons, t.totals.timeAmount, t.totals.km, t.totals.kmAmount], [1, 0, 0, 0, 0]);
+  } finally { globalThis.fetch = realFetch; }
+});

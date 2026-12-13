@@ -79,11 +79,19 @@ export async function buildCustomerReport(db, b, extra = {}) {
       // Ohne Kundennamen, wie in der Stundentabelle („Pauliweg 1, Feldhütter“ → „Pauliweg 1“).
       const shortSite = (n) => { const parts = String(n).split(/\s*,\s*/); return parts.length > 1 ? parts.filter((x) => x.toLowerCase() !== String(customer.name).toLowerCase()).join(', ') || n : n; };
       const skip = new Set(Array.isArray(options.travel_skip) ? options.travel_skip.filter((d) => isDateKey(d)) : []);
+      // Haken pro Person: „Datum|Name“. Ist an einem Tag niemand angehakt, steht der Tag mit 0 im Bericht.
+      const skipPerson = new Set(Array.isArray(options.travel_skip_persons) ? options.travel_skip_persons.map(String) : []);
       const days = [];
       for (const r of model.rows) {
         if (!r.persons.length || skip.has(r.date)) continue;
         const stations = r.siteIds.map((id) => siteById.get(id)).filter(Boolean);
         if (!stations.length) stations.push(null); // Arbeit ohne Baustelle: Kundenadresse
+        const siteText = stations.map((x) => (x ? shortSite(x.name) : customer.name)).join(' / ');
+        const riders = r.persons.filter((p) => !skipPerson.has(`${r.date}|${p.name}`)).length;
+        if (!riders) {
+          days.push({ label: r.label, weekday: r.weekday, persons: 0, minutes: 0, km: 0, site: siteText, timeAmount: 0, kmAmount: 0 });
+          continue;
+        }
         const targets = stations.map(destOf);
         if (targets.some((t) => !t)) return fail(400, 'Für die Anfahrt fehlt bei einer Baustelle die Position oder Adresse (und beim Kunden die Adresse). Bitte bei „Kunden und Projekte“ eintragen.');
         let minutes = 0;
@@ -101,10 +109,10 @@ export async function buildCustomerReport(db, b, extra = {}) {
         } catch (e) { return fail(400, `Anfahrt: ${e.message}`); }
         const km = Math.round(kmSum * 10) / 10;
         days.push({
-          label: r.label, weekday: r.weekday, persons: r.persons.length, minutes, km,
-          site: stations.map((x) => (x ? shortSite(x.name) : customer.name)).join(' / '),
+          label: r.label, weekday: r.weekday, persons: riders, minutes, km,
+          site: siteText,
           // Fahrzeit zählt für jede Person (alle fahren hin und zurück), die Kilometer nur einmal (ein Transporter).
-          timeAmount: Math.round((minutes / 60) * rate * r.persons.length * 100) / 100,
+          timeAmount: Math.round((minutes / 60) * rate * riders * 100) / 100,
           kmAmount: Math.round(km * KM_RATE * 100) / 100,
         });
       }

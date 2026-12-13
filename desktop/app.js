@@ -277,6 +277,7 @@ async function berichte(main) {
   const dayIn = h('input', { id: 'rb-tag', type: 'date', value: ymd(today) });
   const monthIn = h('input', { id: 'rb-monat', type: 'month', value: `${today.getFullYear()}-${pad2(today.getMonth() + 1)}` });
   const roundSel = h('select', { id: 'rb-runden' }, h('option', { value: 0 }, 'minutengenau'), ...[5, 10, 15].map((m) => h('option', { value: m }, `Von und Bis auf ${m} Minuten runden`)));
+  const orientSel = h('select', { id: 'rb-format' }, ...[['auto', 'Automatisch'], ['portrait', 'Hochformat'], ['landscape', 'Querformat']].map(([v, l]) => h('option', { value: v }, l)));
   const checks = {};
   const checkBox = (key, label, on) => {
     const input = h('input', { type: 'checkbox', checked: on });
@@ -355,6 +356,7 @@ async function berichte(main) {
     head_customer: checks.head_customer.checked,
     head_site: checks.head_site.checked,
     round_minutes: Number(roundSel.value),
+    orientation: orientSel.value,
   });
   const applyOptions = (o) => {
     for (const [k] of COLS) checks[`col-${k}`].checked = !!o.cols?.[k];
@@ -362,6 +364,7 @@ async function berichte(main) {
     // Ältere gemerkte Einstellungen kennen die Kopf-Haken noch nicht: dann gilt „an“.
     for (const k of ['head_customer', 'head_site']) checks[k].checked = o[k] === undefined ? true : !!o[k];
     roundSel.value = String(o.round_minutes ?? DEFAULTS.round_minutes);
+    orientSel.value = o.orientation ?? 'auto';
   };
   // Einstellungen pro Kunde als Vorlage (in diesem Browser gespeichert)
   const tplKey = () => `spur-bericht-${customerSel.value}`;
@@ -380,7 +383,7 @@ async function berichte(main) {
   loadTemplate();
   // Jede Änderung an den Haken merken, damit sie beim Kundenwechsel und nächsten Besuch bleiben.
   const saveLast = () => { try { storage('set', 'spur-bericht-zuletzt', JSON.stringify(readOptions())); } catch { /* egal */ } };
-  for (const el of [...Object.values(checks), roundSel]) el.addEventListener('change', saveLast);
+  for (const el of [...Object.values(checks), roundSel, orientSel]) el.addEventListener('change', saveLast);
 
   // Fehlt beim gewählten Kunden der Stundensatz, kann er gleich hier eingetragen werden.
   const rateIn = h('input', { id: 'rb-satz', inputmode: 'decimal', placeholder: 'Betrag in € eintragen', class: 'is-missing', style: 'width:200px' });
@@ -422,8 +425,8 @@ async function berichte(main) {
   const frame = h('iframe', { title: 'Vorschau Kundenbericht', style: 'width:100%;height:78vh;border:1px solid var(--linie);border-radius:8px;background:#fff;display:none' });
   let blobUrl = null;
 
-  // Anfahrt pro Tag: Tage ohne Haken werden nicht berechnet (nur für diesen Bericht, wird nicht als Vorlage gemerkt).
-  const travelSkip = new Set();
+  // Anfahrt pro Tag und Person: ohne Haken zählt diese Person an dem Tag nicht (nur für diesen Bericht, wird nicht als Vorlage gemerkt).
+  const travelSkip = new Set(); // „Datum|Name“
   const travelDaysBox = h('div', { class: 'travel-days', style: 'display:none;margin:-4px 0 12px 26px' });
   const loadTravelDays = async () => {
     const hide = () => { travelDaysBox.style.display = 'none'; travelDaysBox.replaceChildren(); };
@@ -432,12 +435,24 @@ async function berichte(main) {
       if (typeSel.value === 'open') { await opening; if (!fromIn.value || !toIn.value) return hide(); }
       const days = await api('/reports/days', { method: 'POST', body: reportBody() });
       if (!days.length) return hide();
+      const set = (key, on) => { if (on) travelSkip.delete(key); else travelSkip.add(key); };
+      const names = [...new Set(days.flatMap((d) => d.persons))];
+      const all = (name, on) => {
+        for (const d of days) if (d.persons.includes(name)) set(`${d.date}|${name}`, on);
+        for (const box of travelDaysBox.querySelectorAll('input[data-name]')) if (box.dataset.name === name) box.checked = on;
+      };
       travelDaysBox.replaceChildren(
-        h('div', { class: 'hint', style: 'margin:0 0 4px' }, 'Anfahrt an diesen Tagen berechnen (Haken weg = an diesem Tag keine Anfahrt):'),
-        ...days.map((d) => h('label', { class: 'check' },
-          h('input', { type: 'checkbox', checked: !travelSkip.has(d.date), onchange: (e) => { if (e.target.checked) travelSkip.delete(d.date); else travelSkip.add(d.date); } }),
-          `${d.label}: ${d.persons.join(', ')}, ${String(d.hours).replace('.', ',')} h`,
-          d.max_hours < 4 ? h('span', { class: 'hint', style: 'margin-left:6px' }, '(kurzer Tag)') : null)),
+        h('div', { class: 'hint', style: 'margin:0 0 4px' }, 'Anfahrt berechnen für (Haken weg = diese Person zählt an dem Tag nicht; ist niemand angehakt, steht der Tag mit 0 im Bericht):'),
+        ...names.map((name) => h('div', { class: 'actions', style: 'margin:2px 0;align-items:center' },
+          h('strong', {}, name),
+          h('button', { class: 'small', type: 'button', onclick: () => all(name, false) }, 'überall weg'),
+          h('button', { class: 'small', type: 'button', onclick: () => all(name, true) }, 'überall an'))),
+        h('table', { class: 'travel-table' }, h('tbody', {}, ...days.map((d) => h('tr', {},
+          h('td', {}, d.label),
+          ...names.map((name) => h('td', {}, d.persons.includes(name) ? h('label', { class: 'check' },
+            h('input', { type: 'checkbox', 'data-name': name, 'data-date': d.date, checked: !travelSkip.has(`${d.date}|${name}`), onchange: (e) => set(`${d.date}|${name}`, e.target.checked) }),
+            name) : null)),
+          h('td', { class: 'hint' }, `${String(d.hours).replace('.', ',')} h${d.max_hours < 4 ? ' (kurz)' : ''}`))))),
       );
       travelDaysBox.style.display = 'block';
     } catch { hide(); }
@@ -449,7 +464,7 @@ async function berichte(main) {
     clearTimeout(travelDaysTimer);
     travelDaysTimer = setTimeout(loadTravelDays, 300);
   };
-  const reportBody = () => ({ customer_id: Number(customerSel.value), type: typeSel.value === 'open' ? 'range' : typeSel.value, ...reportPeriod(typeSel.value === 'open' ? 'range' : typeSel.value, { from: fromIn.value, to: toIn.value, day: dayIn.value, month: monthIn.value }), options: { ...readOptions(), travel_skip: [...travelSkip] } });
+  const reportBody = () => ({ customer_id: Number(customerSel.value), type: typeSel.value === 'open' ? 'range' : typeSel.value, ...reportPeriod(typeSel.value === 'open' ? 'range' : typeSel.value, { from: fromIn.value, to: toIn.value, day: dayIn.value, month: monthIn.value }), options: { ...readOptions(), travel_skip_persons: [...travelSkip] } });
 
   async function fetchReport(download) {
     if (!customerSel.value) throw new Error('Bitte zuerst einen Kunden wählen.');
@@ -621,6 +636,8 @@ async function berichte(main) {
       travelDaysBox,
       h('label', { for: 'rb-runden' }, 'Zeiten'),
       roundSel,
+      h('label', { for: 'rb-format' }, 'Seite'),
+      orientSel,
       h(
         'div',
         { class: 'actions', style: 'margin-top:16px' },
@@ -3567,6 +3584,7 @@ function clockodoCard() {
           status.textContent = `Übernommen: ${res.made} Einträge.${res.skipped.length ? ` Ausgelassen: ${res.skipped.length}.` : ''} Sie stehen jetzt in der Wochenansicht.`;
           preview.replaceChildren(...(res.skipped.length ? [h('p', { class: 'warn' }, 'Ausgelassen:'), h('ul', {}, ...res.skipped.map((x) => h('li', {}, `${fmtD(x.date)} ${x.start}–${x.end} ${x.employee}: ${x.why}`)))] : []));
           fileIn.value = '';
+          showLast();
         } catch (ex) {
           ev.target.disabled = false;
           status.className = 'error';
@@ -3575,6 +3593,22 @@ function clockodoCard() {
       } }, 'Übernehmen')),
     );
   };
+  const lastBox = h('div', {});
+  const showLast = async () => {
+    const last = (await api('/import/clockodo/last').catch(() => null))?.last;
+    lastBox.replaceChildren(...(last ? [h('p', { style: 'margin:12px 0 4px' }, `Letzte Übernahme: ${fmtDateTime(last.created_at)}, ${last.count} Einträge. `,
+      h('button', { class: 'small danger', type: 'button', id: 'clk-undo', onclick: async () => {
+        if (!confirm(`Die letzte Übernahme rückgängig machen?\n\n${last.count} Balken aus Clockodo und ihre Beschreibungen werden gelöscht, auch wenn du sie danach geändert hast. Deine anderen Zeiten bleiben. Zettel, die du danach angelegt hast, bleiben auch.`)) return;
+        try {
+          const res = await api('/import/clockodo/undo', { method: 'POST', body: {} });
+          status.className = 'hint ok';
+          status.textContent = `Rückgängig: ${res.removed} Balken gelöscht.`;
+          preview.replaceChildren();
+          showLast();
+        } catch (ex) { status.className = 'error'; status.textContent = ex.message; }
+      } }, 'Rückgängig machen'))] : []));
+  };
+  showLast();
   const card = h('div', { class: 'card', id: 'clockodo-import',
     ondragover: (e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); e.currentTarget.style.outline = '3px dashed var(--gelb, #F5C400)'; } },
     ondragleave: (e) => { e.currentTarget.style.outline = ''; },
@@ -3583,7 +3617,7 @@ function clockodoCard() {
     h('h2', {}, 'Aus Clockodo übernehmen'),
     h('p', { class: 'hint' }, 'Export aus Clockodo als CSV- oder Excel-Datei wählen oder hier hineinziehen. Jeder Eintrag wird ein Balken beim Mitarbeiter, die Beschreibung wird zur Notiz. Lücken zwischen den Einträgen heißen „nicht erfasst“.'),
     h('label', { for: 'clk-datei' }, 'Datei'), fileIn,
-    status, preview,
+    status, preview, lastBox,
   );
   return card;
 }

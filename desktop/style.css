@@ -277,3 +277,8 @@ dialog select[size]:not([size="1"]) { display: block; width: 100%; }
 .share-grid img { display: block; width: 100px; height: 75px; object-fit: cover; border-radius: 6px; background: #eee; }
 .share-grid input { width: auto; }
 .share-grid label:has(input:not(:checked)) img { opacity: 0.3; }
+/* Anfahrt: Haken pro Person und Tag */
+.travel-table { width: auto; border-collapse: collapse; font-size: 13px; }
+.travel-days { overflow-x: auto; }
+.travel-table td { padding: 2px 8px 2px 0; border: 0; white-space: nowrap; }
+.travel-table label.check { margin: 0; }

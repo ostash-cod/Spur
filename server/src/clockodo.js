@@ -126,6 +126,9 @@ export function rowsToEntries(rows, defaultCustomer = '') {
 }
 
 export function registerClockodoRoutes(app, { db, requireAdmin }) {
+  // Was jede Übernahme neu angelegt hat, damit man sie wieder zurücknehmen kann.
+  db.exec('CREATE TABLE IF NOT EXISTS clockodo_batches (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, data TEXT NOT NULL)');
+  const lastBatch = () => db.prepare('SELECT * FROM clockodo_batches ORDER BY id DESC LIMIT 1').get();
   const users = () => db.prepare('SELECT id, name FROM users WHERE active = 1 ORDER BY name').all();
   const remembered = () => getSettings(db).clockodo_map ?? { names: {}, customers: {} };
 
@@ -204,6 +207,10 @@ export function registerClockodoRoutes(app, { db, requireAdmin }) {
       groups.get(key).push({ ...e, userId, siteId, startMs: berlinMs(e.date, e.start), endMs: berlinMs(e.date, e.end) });
     }
 
+    const batch = { segments: [], notes: [], days: [] };
+    const segOf = db.prepare('SELECT id FROM segments WHERE day_id = ? AND client_id = ?');
+    const noteOf = db.prepare('SELECT id FROM notes WHERE user_id = ? AND client_id = ?');
+
     db.exec('BEGIN');
     try {
       for (const list of groups.values()) {
@@ -227,28 +234,70 @@ export function registerClockodoRoutes(app, { db, requireAdmin }) {
            ON CONFLICT(user_id, client_id) DO UPDATE SET started_at = MIN(days.started_at, excluded.started_at), ended_at = MAX(days.ended_at, excluded.ended_at)`,
         ).run(userId, dayClient, start, end);
         const dayId = db.prepare('SELECT id FROM days WHERE user_id = ? AND client_id = ?').get(userId, dayClient).id;
+        batch.days.push(dayId);
         const texts = new Map(); // Baustelle -> Beschreibungen
         for (const e of keep) {
           const segClient = `clk-${date}-${e.start}-${e.end}-${e.siteId}`;
+          const had = segOf.get(dayId, segClient);
           db.prepare(
             `INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at, source) VALUES (?, ?, ?, 'work', ?, ?, 'clockodo')
              ON CONFLICT(day_id, client_id) DO UPDATE SET site_id = excluded.site_id, started_at = excluded.started_at, ended_at = excluded.ended_at`,
           ).run(dayId, segClient, e.siteId, e.startMs, e.endMs);
+          if (!had) batch.segments.push(segOf.get(dayId, segClient).id);
           if (e.text) { if (!texts.has(e.siteId)) texts.set(e.siteId, []); if (!texts.get(e.siteId).includes(e.text)) texts.get(e.siteId).push(e.text); }
           made.push({ date: e.date, start: e.start, end: e.end, employee: e.employee });
         }
         for (const [siteId, arr] of texts) {
+          const noteClient = `clk-note-${date}-${siteId}`;
+          const had = noteOf.get(userId, noteClient);
           db.prepare(
             `INSERT INTO notes (user_id, client_id, date, site_id, text, updated_at, kind) VALUES (?, ?, ?, ?, ?, ?, 'arbeit')
              ON CONFLICT(user_id, client_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`,
-          ).run(userId, `clk-note-${date}-${siteId}`, date, siteId, arr.join('\n').slice(0, 5000), Date.now());
+          ).run(userId, noteClient, date, siteId, arr.join('\n').slice(0, 5000), Date.now());
+          if (!had) batch.notes.push(noteOf.get(userId, noteClient).id);
         }
       }
+      if (batch.segments.length) db.prepare('INSERT INTO clockodo_batches (created_at, data) VALUES (?, ?)').run(Date.now(), JSON.stringify(batch));
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
     }
     return { made: made.length, skipped };
+  });
+
+  app.get('/api/import/clockodo/last', { preHandler: requireAdmin }, async () => {
+    const row = lastBatch();
+    return { last: row ? { created_at: row.created_at, count: JSON.parse(row.data).segments.length } : null };
+  });
+
+  // Letzte Übernahme zurücknehmen: nur was sie neu angelegt hat. Ein Tag verschwindet erst, wenn kein Balken mehr darin ist.
+  app.post('/api/import/clockodo/undo', { preHandler: requireAdmin }, async (req, reply) => {
+    const row = lastBatch();
+    if (!row) return reply.code(404).send({ error: 'Es gibt keine Übernahme zum Zurücknehmen.' });
+    const batch = JSON.parse(row.data);
+    let removed = 0;
+    db.exec('BEGIN');
+    try {
+      for (const id of batch.segments) removed += Number(db.prepare("DELETE FROM segments WHERE id = ? AND client_id LIKE 'clk-%'").run(id).changes);
+      for (const id of batch.notes) db.prepare('DELETE FROM notes WHERE id = ?').run(id);
+      for (const dayId of batch.days) {
+        const left = db.prepare('SELECT MIN(started_at) AS a, MAX(COALESCE(ended_at, started_at)) AS b FROM segments WHERE day_id = ? AND deleted_at IS NULL').get(dayId);
+        if (left.a != null) {
+          db.prepare("UPDATE days SET started_at = ?, ended_at = ? WHERE id = ? AND client_id LIKE 'clk-%'").run(left.a, left.b, dayId);
+          continue;
+        }
+        const day = db.prepare("SELECT id FROM days WHERE id = ? AND client_id LIKE 'clk-%'").get(dayId);
+        if (!day) continue;
+        for (const t of ['segments', 'points', 'trip_marks', 'day_originals']) db.prepare(`DELETE FROM ${t} WHERE day_id = ?`).run(dayId);
+        db.prepare('DELETE FROM days WHERE id = ?').run(dayId);
+      }
+      db.prepare('DELETE FROM clockodo_batches WHERE id = ?').run(row.id);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return { removed };
   });
 }
