@@ -493,13 +493,13 @@ export function renderReportPdf(model) {
     const t = model.travel;
     const tMulti = (model.sites?.length ?? 0) > 1;
     const tcols = [
-      { title: 'Datum', w: dateW }, ...(tMulti ? [{ title: 'Baustelle', w: 0, wt: 1.8 }] : []), { title: 'Personen', w: 0 }, { title: 'Fahrzeit je Person', w: 0 }, { title: 'Kilometer', w: 0 }, { title: 'Fahrzeit-Betrag', w: 0 }, { title: 'Km-Betrag', w: 0 },
+      { title: 'Datum', w: dateW }, ...(tMulti ? [{ title: 'Baustelle', w: 0, wt: 1.8 }] : []), { title: 'Pers.', w: 0, wt: 0.45 }, { title: 'Fahrzeit je Person', w: 0 }, { title: 'Fahrzeit gesamt', w: 0 }, { title: 'Fahrzeit-Betrag', w: 0 }, { title: 'Kilometer', w: 0 }, { title: 'Km-Betrag', w: 0 },
     ];
     const weightSum = tcols.reduce((a, c) => a + (c.w ? 0 : c.wt ?? 1), 0);
     let tx = left;
     for (const c of tcols) { if (!c.w) c.w = ((contentW - dateW) * (c.wt ?? 1)) / weightSum; c.x = tx; tx += c.w; }
     const rowH = P_LINE + 2 * PAD;
-    const mins = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')} h`;
+    const mins = (m) => (m < 60 ? `${m} Min.` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} Min.`);
     const kmTxt = (n) => `${numFmt.format(n)} km`;
     if (y + 3 * rowH + 24 > limit) { doc.addPage(); y = 36; }
     y += 14;
@@ -508,7 +508,7 @@ export function renderReportPdf(model) {
     doc.text(`Anfahrt hin und zurück: Firma – ${t.destination ?? model.customer.name ?? 'Kunde'}`, left, y, { width: contentW });
     y = doc.y + 2;
     setFont(false, 8);
-    doc.fillColor('#444444').text(`Fahrzeit für jede Person, Kilometer einmal (ein Fahrzeug), ${fmtEur(t.kmRate)} pro Kilometer.`, left, y, { width: contentW });
+    doc.fillColor('#444444').text(`Fahrzeit für jede Person${t.rate ? ` (${fmtEur(t.rate)} pro Stunde)` : ''}, Kilometer einmal (ein Fahrzeug), ${fmtEur(t.kmRate)} pro Kilometer.`, left, y, { width: contentW });
     y = doc.y + 2;
     for (const w of t.warnings ?? []) {
       setFont(true, 8);
@@ -523,10 +523,10 @@ export function renderReportPdf(model) {
     drawT(tcols.map((c) => c.title), '#DCDCDC', true, 'center');
     for (const d of t.days) {
       if (y + rowH > limit) { doc.addPage(); y = 36; drawT(tcols.map((c) => c.title), '#DCDCDC', true, 'center'); }
-      drawT([d.label, ...(tMulti ? [d.site ?? ''] : []), String(d.persons), mins(d.minutes), kmTxt(d.km), fmtEur(d.timeAmount), fmtEur(d.kmAmount)], o.weekend_color && d.weekday >= 5 ? '#F9D6DC' : '#FFFFFF', false, 'right');
+      drawT([d.label, ...(tMulti ? [d.site ?? ''] : []), String(d.persons), mins(d.minutes), mins(d.minutes * d.persons), fmtEur(d.timeAmount), kmTxt(d.km), fmtEur(d.kmAmount)], o.weekend_color && d.weekday >= 5 ? '#F9D6DC' : '#FFFFFF', false, 'right');
     }
     if (y + 2 * rowH > limit) { doc.addPage(); y = 36; }
-    drawT(['Anfahrt gesamt', ...(tMulti ? [''] : []), '', mins(t.totals.personMinutes), kmTxt(t.totals.km), fmtEur(t.totals.timeAmount), fmtEur(t.totals.kmAmount)], '#FFFFFF', true, 'right');
+    drawT(['Anfahrt gesamt', ...(tMulti ? [''] : []), '', '', mins(t.totals.personMinutes), fmtEur(t.totals.timeAmount), kmTxt(t.totals.km), fmtEur(t.totals.kmAmount)], '#FFFFFF', true, 'right');
     // Gesamtsumme mit Anfahrt
     const grand = Math.round((model.totals.betrag + t.totals.timeAmount + t.totals.kmAmount) * 100) / 100;
     const gw = tcols[tcols.length - 2].w + tcols[tcols.length - 1].w;

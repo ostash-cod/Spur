@@ -123,7 +123,7 @@ export async function buildCustomerReport(db, b, extra = {}) {
       }
       const sum = (k) => Math.round(days.reduce((a, d) => a + d[k], 0) * 100) / 100;
       const destination = model.sites.length === 1 ? model.sites[0].name : model.sites.length > 1 ? 'Baustellen' : customer.name;
-      model.travel = { origin, destination, warnings, kmRate: KM_RATE, days, totals: { personMinutes: days.reduce((a, d) => a + d.minutes * d.persons, 0), km: sum('km'), timeAmount: sum('timeAmount'), kmAmount: sum('kmAmount') } };
+      model.travel = { origin, destination, warnings, kmRate: KM_RATE, rate, days, totals: { personMinutes: days.reduce((a, d) => a + d.minutes * d.persons, 0), km: sum('km'), timeAmount: sum('timeAmount'), kmAmount: sum('kmAmount') } };
     }
     if (extra.dryRun) return { model, customer };
     Object.assign(model, extra);
