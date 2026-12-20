@@ -40,13 +40,16 @@ export function registerBillingRoutes(app, { db, requireAdmin }) {
     const open = workDays(id, from, '2100-01-01');
 
     const sheetStmt = db.prepare('SELECT submitted_at, updated_at FROM sheets WHERE user_id = ? AND date = ?');
+    const clockodoDayStmt = db.prepare('SELECT 1 FROM days WHERE user_id = ? AND client_id = ?');
     const days = new Map();
     const unsubmitted = [];
     for (const w of open) {
       const sheet = sheetStmt.get(w.userId, w.date);
-      if (!sheet) unsubmitted.push({ date: w.date, user_id: w.userId, name: w.name });
+      // Tage aus Clockodo haben nie einen Zettel: kein „Zettel fehlt“, sondern ein ruhiger Hinweis „aus Clockodo“.
+      const clk = !sheet && !!clockodoDayStmt.get(w.userId, `clk-day-${w.date}`);
+      if (!sheet && !clk) unsubmitted.push({ date: w.date, user_id: w.userId, name: w.name });
       if (!days.has(w.date)) days.set(w.date, { date: w.date, week_start: mondayOfDate(w.date), users: [] });
-      days.get(w.date).users.push({ user_id: w.userId, name: w.name, hours: Math.round(((w.ms - w.freeMs) / 3600000) * 100) / 100, free_hours: Math.round((w.freeMs / 3600000) * 100) / 100, submitted: !!sheet });
+      days.get(w.date).users.push({ user_id: w.userId, name: w.name, hours: Math.round(((w.ms - w.freeMs) / 3600000) * 100) / 100, free_hours: Math.round((w.freeMs / 3600000) * 100) / 100, submitted: !!sheet || clk, from_clockodo: clk });
     }
     const openDays = [...days.values()];
 

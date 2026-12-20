@@ -804,3 +804,44 @@ test('Bestätigte Woche: Zettel (Lohn) bleibt fest, Balken für den Kunden kann 
   assert.equal(sh.end, t0 + 8 * 3600000); // Lohn-Zettel unverändert
   assert.equal(db2.prepare('SELECT ended_at FROM segments WHERE id = ?').get(seg).ended_at, t0 + 5 * 3600000);
 });
+
+test('Kostenlos: normale Arbeit mit billing=free zählt im Kundenbericht als free (0 €), ohne Markierung wird berechnet', async () => {
+  const { loadCustomerSegments, buildReportModel } = await import('../src/report.js');
+  const db2 = openDb(':memory:');
+  const m = createUser(db2, { name: 'Misha' });
+  const cust = Number(db2.prepare("INSERT INTO customers (name, hourly_rate) VALUES ('K', 50)").run().lastInsertRowid);
+  const site = Number(db2.prepare("INSERT INTO sites (customer_id, name, address, color) VALUES (?, 'Bau', 'x', '#fff')").run(cust).lastInsertRowid);
+  const t0 = Date.parse('2026-11-18T06:00:00Z');
+  const day = Number(db2.prepare('INSERT INTO days (user_id, client_id, started_at, ended_at) VALUES (?, ?, ?, ?)').run(m.id, 'dc-0000003', t0, t0 + 6 * 3600000).lastInsertRowid);
+  const ins = db2.prepare("INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at, billing, created_at) VALUES (?, ?, ?, 'work', ?, ?, ?, 1)");
+  ins.run(day, 'sc-free-0001', site, t0, t0 + 2 * 3600000, 'free');
+  ins.run(day, 'sc-paid-0001', site, t0 + 2 * 3600000, t0 + 5 * 3600000, null);
+  const { segments } = loadCustomerSegments(db2, cust, '2026-11-18', '2026-11-18');
+  assert.deepEqual(segments.map((s) => s.free), [true, false]);
+  const model = buildReportModel({ segments, customer: { name: 'K' }, rate: 50, type: 'range', from: '2026-11-18', to: '2026-11-18' });
+  const flat = JSON.stringify(model);
+  assert.ok(flat.includes('150'), 'nur die 3 bezahlten Stunden: 150 €');
+  assert.ok(!flat.includes('"betrag":250'));
+});
+
+test('Tage aus Clockodo: kein „Zettel fehlt“ in der Abrechnung, Hinweis from_clockodo', async () => {
+  const db2 = openDb(':memory:');
+  const a = createUser(db2, { name: 'Chef', role: 'admin' });
+  const m = createUser(db2, { name: 'Misha' });
+  const app2 = await buildApp({ db: db2 });
+  const at = (await app2.inject({ method: 'POST', url: '/api/login', payload: { code: a.code } })).json().token;
+  const cust = Number(db2.prepare("INSERT INTO customers (name, hourly_rate) VALUES ('K', 50)").run().lastInsertRowid);
+  const site = Number(db2.prepare("INSERT INTO sites (customer_id, name, address, color) VALUES (?, 'Bau', 'x', '#fff')").run(cust).lastInsertRowid);
+  const t0 = Date.parse('2026-11-18T06:00:00Z');
+  const mk = (cid, t) => {
+    const day = Number(db2.prepare('INSERT INTO days (user_id, client_id, started_at, ended_at) VALUES (?, ?, ?, ?)').run(m.id, cid, t, t + 3600000).lastInsertRowid);
+    db2.prepare("INSERT INTO segments (day_id, client_id, site_id, kind, started_at, ended_at, created_at) VALUES (?, ?, ?, 'work', ?, ?, 1)").run(day, `s-${cid}`, site, t, t + 3600000);
+  };
+  mk('clk-day-2026-11-18', t0);
+  mk('dc-handy-0001', t0 + 86400000);
+  const b = (await app2.inject({ method: 'GET', url: `/api/customers/${cust}/billing`, headers: { authorization: `Bearer ${at}` } })).json();
+  assert.deepEqual(b.unsubmitted.map((u) => u.date), ['2026-11-19']);
+  const d18 = b.open_days.find((d) => d.date === '2026-11-18');
+  assert.equal(d18.users[0].from_clockodo, true);
+  assert.equal(d18.users[0].submitted, true);
+});

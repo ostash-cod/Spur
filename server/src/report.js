@@ -210,7 +210,7 @@ export function loadCustomerSegments(db, customerId, from, to) {
   return {
     segments: rows
       .filter((r) => r.kind === 'work' && r.customerId === customerId && !(r.activity && r.billing === 'hide'))
-      .map((r) => ({ ...r, free: !!r.activity && r.billing !== 'bill' })),
+      .map((r) => ({ ...r, free: r.activity ? r.billing !== 'bill' : r.billing === 'free' })),
     breaks: rows.filter((r) => r.kind === 'break'),
   };
 }
@@ -224,6 +224,12 @@ export function reportFileName(model, type, from, to) {
   else when = model.period.replace('/', ' ');
   const name = [model.customer.name, street, when].filter(Boolean).join(', ');
   return name.replace(/[\\/:*?"<>|]/g, '-');
+}
+
+// Die Anfahrt-Seite kommt nur, wenn sie etwas kostet. Bei 0 € (z. B. niemand angehakt) fällt sie ganz weg.
+export function hasTravelPage(model) {
+  const t = model.travel;
+  return !!(t && t.days.length && (t.totals.timeAmount > 0 || t.totals.kmAmount > 0 || t.warnings?.length));
 }
 
 // --- PDF ------------------------------------------------------------------------
@@ -489,7 +495,7 @@ export function renderReportPdf(model) {
   }
 
   // --- Anfahrten (Fahrzeit und Kilometer, hin und zurück) ---
-  if (model.travel && model.travel.days.length) {
+  if (hasTravelPage(model)) {
     const t = model.travel;
     const tMulti = (model.sites?.length ?? 0) > 1;
     const tcols = [
@@ -536,7 +542,7 @@ export function renderReportPdf(model) {
   }
 
   // --- Hinweis netto ---
-  if (o.totals || (model.travel && model.travel.days.length)) {
+  if (o.totals || hasTravelPage(model)) {
     if (y + 26 > limit) { doc.addPage(); y = 36; }
     setFont(false, 8);
     doc.fillColor('#444444').text('Alle Beträge netto, zuzüglich gesetzlicher Umsatzsteuer.', left, y + 8, { lineBreak: false });
