@@ -13,6 +13,7 @@ import { registerMapsRoutes } from './maps.js';
 import { registerClockodoRoutes } from './clockodo.js';
 import { registerKmSheetRoutes } from './kmsheets.js';
 import { registerAgentRoutes } from './agent.js';
+import { registerLotseRoutes } from './lotse.js';
 import { registerBillingRoutes } from './billing.js';
 import { registerReceiptRoutes } from './receipts.js';
 import { registerPayrollRoutes } from './payroll.js';
@@ -678,6 +679,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
   registerKmSheetRoutes(app, { db, requireAdmin });
   registerExtraRoutes(app, { db, requireAdmin, photoDir: PHOTO_DIR, fetchImpl });
   registerAgentRoutes(app, { db, requireAdmin });
+  registerLotseRoutes(app, { db, requireAdmin, fetchImpl });
   registerBillingRoutes(app, { db, requireAdmin });
   registerPayrollRoutes(app, { db, requireAdmin });
   registerReceiptRoutes(app, { db, requireUser, requireAdmin, photoDir: PHOTO_DIR });
