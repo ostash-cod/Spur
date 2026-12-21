@@ -1,0 +1,356 @@
+package de.ostash.lotse
+
+import android.Manifest
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.PI
+import kotlin.math.sin
+
+private val Anthrazit = Color(0xFF2B2D31)
+private val Gelb = Color(0xFFFFC400)
+private val Hintergrund = Color(0xFFF7F4EA)
+private val Karte = Color(0xFFFFFFFF)
+
+class MainActivity : ComponentActivity() {
+    private val vm: LotseViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    primary = Gelb, onPrimary = Anthrazit, background = Hintergrund, onBackground = Anthrazit,
+                    surface = Karte, onSurface = Anthrazit, secondary = Anthrazit, onSecondary = Color.White,
+                ),
+            ) {
+                LotseApp(vm)
+            }
+        }
+    }
+
+    override fun onStop() {
+        vm.cancelListening()
+        super.onStop()
+    }
+}
+
+/** Farbe des Rings: Blau (neu) → Grün → Gelb → Orange → Dunkelrot (voll). */
+fun ringColor(percent: Int): Color {
+    val stops = listOf(
+        0f to Color(0xFF2F6FDE), 25f to Color(0xFF2EA84F), 50f to Color(0xFFF2C200),
+        75f to Color(0xFFF08A00), 100f to Color(0xFF9E1B1B),
+    )
+    val p = percent.coerceIn(0, 100).toFloat()
+    for (i in 0 until stops.size - 1) {
+        val (a, ca) = stops[i]
+        val (b, cb) = stops[i + 1]
+        if (p <= b) return lerp(ca, cb, ((p - a) / (b - a)).coerceIn(0f, 1f))
+    }
+    return stops.last().second
+}
+
+@Composable
+fun LotseApp(vm: LotseViewModel) {
+    var showSettings by remember { mutableStateOf(false) }
+    if (!vm.setUp || showSettings) {
+        SettingsScreen(vm, firstTime = !vm.setUp, onClose = { showSettings = false })
+    } else {
+        MainScreen(vm, onSettings = { showSettings = true })
+    }
+}
+
+@Composable
+fun MainScreen(vm: LotseViewModel, onSettings: () -> Unit) {
+    var askNew by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf("") }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) vm.startListening() else vm.info = "Ohne Mikrofon kann ich dich nicht hören."
+    }
+    val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) vm.contactsGranted() else vm.info = "Ohne Kontakte finde ich die Nummer nicht."
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val listState = rememberLazyListState()
+    LaunchedEffect(vm.messages.size, vm.partial, vm.pending) {
+        val n = vm.messages.size + (if (vm.partial.isNotBlank()) 1 else 0) + (if (vm.pending != null) 1 else 0)
+        if (n > 0) listState.scrollToItem(n - 1)
+    }
+
+    Column(Modifier.fillMaxSize().background(Hintergrund).statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 14.dp)) {
+        // Oben: Projekt links, Ring „Neuer Lotse“ rechts
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            var open by remember { mutableStateOf(false) }
+            Box {
+                Button(
+                    onClick = { open = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit),
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("Projekt: ${vm.project}  ▾", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    for (p in Prefs.PROJECTS) {
+                        DropdownMenuItem(text = { Text(p, fontSize = 20.sp) }, onClick = { vm.chooseProject(p); open = false })
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onSettings) { Text("Einstellungen", fontSize = 16.sp, color = Anthrazit) }
+            Spacer(Modifier.size(6.dp))
+            NewLotseRing(vm.percent) { askNew = true }
+        }
+
+        // Gespräch
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp), state = listState, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (vm.messages.isEmpty() && vm.partial.isBlank()) {
+                item {
+                    Text(
+                        "Tippe auf den gelben Knopf und sprich. Zum Beispiel: „Was ist offen?“ oder „WhatsApp an Herrn Bauer, wir sind in zwei Stunden da.“",
+                        fontSize = 20.sp, color = Anthrazit.copy(alpha = 0.7f), modifier = Modifier.padding(top = 24.dp),
+                    )
+                }
+            }
+            items(vm.messages) { m -> Bubble(m) }
+            if (vm.partial.isNotBlank()) item { Bubble(Msg("user", vm.partial), faded = true) }
+            vm.pending?.let { p ->
+                item {
+                    PendingCard(
+                        p,
+                        onAskContacts = { contactsPermission.launch(Manifest.permission.READ_CONTACTS) },
+                        onOpen = { chosen -> vm.confirm(p, chosen) },
+                        onNo = { vm.cancelPending() },
+                    )
+                }
+            }
+            if (vm.busy) item { Text("Lotse denkt nach …", fontSize = 18.sp, color = Anthrazit.copy(alpha = 0.7f)) }
+        }
+
+        vm.info?.let { Text(it, color = Color(0xFFB3261E), fontSize = 17.sp, modifier = Modifier.padding(bottom = 6.dp)) }
+
+        // Wellenlinie: gerade = ich höre nichts, Wellen = ich höre dich
+        WaveLine(listening = vm.listening, level = vm.level)
+
+        // Schreiben statt Sprechen
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = typed, onValueChange = { typed = it }, modifier = Modifier.weight(1f),
+                placeholder = { Text("oder tippen …", fontSize = 18.sp) }, singleLine = false, maxLines = 3,
+                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 18.sp),
+            )
+            Spacer(Modifier.size(8.dp))
+            Button(
+                onClick = { vm.send(typed); typed = "" }, enabled = typed.isNotBlank() && !vm.busy,
+                colors = ButtonDefaults.buttonColors(containerColor = Anthrazit, contentColor = Color.White),
+            ) { Text("Senden", fontSize = 16.sp) }
+        }
+
+        // Großer Sprech-Knopf
+        Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+            val label = when {
+                vm.listening -> "Fertig"
+                vm.busy -> "…"
+                else -> "Sprechen"
+            }
+            Box(
+                Modifier.size(104.dp).background(if (vm.listening) Color(0xFFD93025) else Gelb, CircleShape)
+                    .clickable(enabled = !vm.busy) {
+                        when {
+                            vm.listening -> vm.finishListening()
+                            else -> {
+                                val granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                if (granted) vm.startListening() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) { Text(label, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = if (vm.listening) Color.White else Anthrazit) }
+            if (vm.listening) {
+                TextButton(onClick = { vm.cancelListening() }, modifier = Modifier.align(Alignment.CenterEnd)) { Text("Abbrechen", fontSize = 16.sp, color = Anthrazit) }
+            }
+        }
+    }
+
+    if (askNew) {
+        AlertDialog(
+            onDismissRequest = { askNew = false },
+            title = { Text("Neuer Lotse?", fontSize = 22.sp) },
+            text = { Text("Das Gespräch wird geschlossen und ein frisches beginnt. Die Zusammenfassung im Drive kommt im nächsten Paket.", fontSize = 18.sp) },
+            confirmButton = { TextButton(onClick = { vm.newLotse(); askNew = false }) { Text("Ja, neu starten", fontSize = 18.sp) } },
+            dismissButton = { TextButton(onClick = { askNew = false }) { Text("Nein", fontSize = 18.sp) } },
+        )
+    }
+}
+
+@Composable
+fun Bubble(m: Msg, faded: Boolean = false) {
+    val mine = m.role == "user"
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = if (mine) Gelb.copy(alpha = if (faded) 0.45f else 1f) else Karte),
+            shape = RoundedCornerShape(16.dp),
+            border = if (mine) null else BorderStroke(1.dp, Anthrazit.copy(alpha = 0.12f)),
+            modifier = Modifier.fillMaxWidth(0.9f),
+        ) { Text(m.text, fontSize = 20.sp, color = Anthrazit, modifier = Modifier.padding(14.dp)) }
+    }
+}
+
+@Composable
+fun PendingCard(p: Pending, onAskContacts: () -> Unit, onOpen: (Contacts.Match?) -> Unit, onNo: () -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = Karte), border = BorderStroke(2.dp, Gelb), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("WhatsApp an ${p.kontakt}", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(p.text, fontSize = 20.sp)
+            when {
+                p.needContacts -> Button(onClick = onAskContacts, colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit)) { Text("Kontakte erlauben", fontSize = 18.sp) }
+                p.matches.isEmpty() -> Text("Ich finde „${p.kontakt}“ nicht in deinen Kontakten.", fontSize = 18.sp, color = Color(0xFFB3261E))
+                p.matches.size == 1 -> Button(onClick = { onOpen(null) }, colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit), modifier = Modifier.fillMaxWidth()) {
+                    Text("Gut – WhatsApp öffnen (${p.matches[0].name})", fontSize = 18.sp)
+                }
+                else -> {
+                    Text("Welcher Kontakt?", fontSize = 18.sp)
+                    for (m in p.matches) {
+                        Button(onClick = { onOpen(m) }, colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit), modifier = Modifier.fillMaxWidth()) {
+                            Text("${m.name} · ${m.number}", fontSize = 17.sp)
+                        }
+                    }
+                }
+            }
+            OutlinedButton(onClick = onNo, modifier = Modifier.fillMaxWidth()) { Text("Nein, nicht senden", fontSize = 17.sp, color = Anthrazit) }
+        }
+    }
+}
+
+@Composable
+fun NewLotseRing(percent: Int, onClick: () -> Unit) {
+    val color = ringColor(percent)
+    Box(Modifier.size(56.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize().padding(4.dp)) {
+            val w = 6.dp.toPx()
+            drawCircle(Anthrazit.copy(alpha = 0.12f), style = Stroke(w))
+            // Start oben bei 12 Uhr, wächst im Uhrzeigersinn
+            drawArc(color, startAngle = -90f, sweepAngle = 360f * percent.coerceIn(0, 100) / 100f, useCenter = false, style = Stroke(w, cap = StrokeCap.Round), size = Size(size.width, size.height))
+        }
+        Text("$percent", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Anthrazit)
+    }
+}
+
+@Composable
+fun WaveLine(listening: Boolean, level: Float) {
+    val t = rememberInfiniteTransition(label = "wave")
+    val phase by t.animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "phase")
+    Canvas(Modifier.fillMaxWidth().height(44.dp)) {
+        val mid = size.height / 2
+        if (!listening) {
+            drawLine(Anthrazit.copy(alpha = 0.35f), Offset(0f, mid), Offset(size.width, mid), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+        } else {
+            val amp = (4f + level * (size.height / 2 - 6f)).coerceAtMost(size.height / 2 - 2f)
+            val path = Path()
+            val step = 6f
+            var x = 0f
+            path.moveTo(0f, mid)
+            while (x <= size.width) {
+                val envelope = sin((x / size.width) * PI.toFloat())
+                path.lineTo(x, mid + sin(x / 28f + phase) * amp * envelope)
+                x += step
+            }
+            drawPath(path, Color(0xFFD93025), style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(vm: LotseViewModel, firstTime: Boolean, onClose: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var server by remember { mutableStateOf(Prefs.serverUrl(context)) }
+    var key by remember { mutableStateOf(Prefs.key(context)) }
+    Column(
+        Modifier.fillMaxSize().background(Hintergrund).statusBarsPadding().navigationBarsPadding().imePadding().padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(if (firstTime) "Willkommen bei Lotse" else "Einstellungen", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        if (firstTime) Text("Trage einmal die Adresse deines Spur-Servers und den Lotse-Schlüssel ein. Den Schlüssel erzeugst du am Desktop in Spur unter Einstellungen, Lotse.", fontSize = 18.sp)
+        OutlinedTextField(server, { server = it }, label = { Text("Serveradresse") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(key, { key = it }, label = { Text("Lotse-Schlüssel (beginnt mit spur_lt_)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Antworten vorlesen", fontSize = 20.sp, modifier = Modifier.weight(1f))
+            Switch(vm.readAloud, { vm.changeReadAloud(it) })
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Deutsch üben", fontSize = 20.sp)
+                Text("Lotse sagt dir bessere Formulierungen", fontSize = 15.sp, color = Anthrazit.copy(alpha = 0.7f))
+            }
+            Switch(vm.practice, { vm.changePractice(it) })
+        }
+        vm.info?.let { Text(it, fontSize = 17.sp, color = Anthrazit) }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = { vm.saveSetup(server, key); vm.testSetup() }, colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit)) { Text("Speichern und testen", fontSize = 18.sp) }
+            if (!firstTime) OutlinedButton(onClick = onClose) { Text("Zurück", fontSize = 18.sp, color = Anthrazit) }
+        }
+        if (!firstTime) Spacer(Modifier.height(1.dp))
+    }
+}

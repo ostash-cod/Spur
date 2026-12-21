@@ -1,0 +1,10 @@
+[
+    {
+        "merged": "de.ostash.lotse-debug-4:/drawable-nodpi_ic_launcher_foreground.png.flat",
+        "source": "de.ostash.lotse-main-6:/drawable-nodpi/ic_launcher_foreground.png"
+    },
+    {
+        "merged": "de.ostash.lotse-debug-4:/mipmap-anydpi-v26_ic_launcher.xml.flat",
+        "source": "de.ostash.lotse-main-6:/mipmap-anydpi-v26/ic_launcher.xml"
+    }
+]

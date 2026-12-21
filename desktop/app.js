@@ -3562,7 +3562,72 @@ async function einstellungen(main) {
     mapsResult,
   );
   loadMaps();
-  main.replaceChildren(h('h1', {}, 'Einstellungen'), h('p', { class: 'sub' }, 'Firma, Standorte, Pausenregel und Sätze.'), form, backupCard, mapsCard, agentCard, clockodoCard());
+  // Lotse: Wladis Sprach-Zentrale am Handy. Anthropic-Schlüssel und Lotse-Schlüssel bleiben auf dem Server bzw. werden nur einmal gezeigt.
+  const lotseStatus = h('p', { class: 'hint' }, 'Lade …');
+  const lotseInput = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Anthropic-Schlüssel hier einfügen (sk-ant-…)', style: 'width:100%;font-family:monospace' });
+  const lotseMsg = h('p', { class: 'hint' }, '');
+  const lotseKeys = h('div', {});
+  const lotseZentrale = h('textarea', { rows: 10, style: 'width:100%', placeholder: 'Wer ist Wladi, was macht die Firma, welche Regeln gelten, welche Baustellen laufen …' });
+  const loadLotse = async () => {
+    try { const r = await api('/lotse/anthropic-key'); lotseStatus.textContent = r.set ? `Anthropic-Schlüssel ist eingetragen (endet auf ${r.hint}).` : 'Noch kein Anthropic-Schlüssel eingetragen. Ohne ihn kann Lotse nicht antworten.'; }
+    catch (ex) { lotseStatus.textContent = ex.message; }
+    try {
+      const keys = await api('/lotse/keys');
+      lotseKeys.replaceChildren(keys.length === 0 ? h('p', { class: 'hint' }, 'Noch kein Schlüssel für die Handy-App.') : h('table', { style: 'margin:6px 0 10px' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Erstellt'), h('th', {}, 'Zuletzt benutzt'), h('th', {}, 'Status'), h('th', {}, ''))),
+        h('tbody', {}, ...keys.map((k) => h('tr', {},
+          h('td', {}, k.label), h('td', {}, fmtAgentDate(k.created_at)), h('td', {}, fmtAgentDate(k.last_used_at)),
+          h('td', {}, k.revoked_at ? `gesperrt am ${fmtAgentDate(k.revoked_at)}` : 'aktiv'),
+          h('td', {}, k.revoked_at ? null : h('button', { class: 'small', onclick: async () => {
+            if (!confirm(`Schlüssel „${k.label}“ sperren? Danach kann die Lotse-App nichts mehr abfragen.`)) return;
+            try { await api(`/lotse/keys/${k.id}`, { method: 'DELETE' }); loadLotse(); } catch (ex) { alert(ex.message); }
+          } }, 'Sperren')))))));
+    } catch (ex) { lotseKeys.replaceChildren(h('p', { class: 'error' }, ex.message)); }
+    try { lotseZentrale.value = (await api('/lotse/zentrale')).text; } catch { /* egal */ }
+  };
+  const lotseCard = h('div', { class: 'card' },
+    h('h2', {}, 'Lotse (Sprach-Zentrale am Handy)'),
+    h('p', { class: 'hint' }, 'Lotse ist deine private Handy-App. Er spricht mit Claude und kann Spur lesen. Er sendet und ändert nichts selbst. Der Anthropic-Schlüssel (von console.anthropic.com) bleibt auf dem Server. Füge ihn nur hier ein, nie im Chat.'),
+    lotseStatus, lotseInput,
+    h('div', { class: 'actions', style: 'margin:10px 0 18px' },
+      h('button', { class: 'primary', onclick: async () => {
+        try { await api('/lotse/anthropic-key', { method: 'PUT', body: { key: lotseInput.value } }); lotseInput.value = ''; lotseMsg.textContent = 'Gespeichert.'; loadLotse(); }
+        catch (ex) { lotseMsg.textContent = ex.message; }
+      } }, 'Anthropic-Schlüssel speichern'),
+      h('button', { onclick: async () => {
+        if (!confirm('Anthropic-Schlüssel vom Server entfernen? Lotse kann dann nicht mehr antworten.')) return;
+        try { await api('/lotse/anthropic-key', { method: 'DELETE' }); lotseMsg.textContent = 'Entfernt.'; loadLotse(); } catch (ex) { lotseMsg.textContent = ex.message; }
+      } }, 'Entfernen')),
+    h('h3', {}, 'Schlüssel für die Lotse-App'),
+    h('p', { class: 'hint' }, 'Der Schlüssel wird nur einmal angezeigt. Tippe ihn in der Lotse-App unter Einstellungen ein oder füge ihn dort ein.'),
+    lotseKeys,
+    h('div', { class: 'actions' }, h('button', { onclick: async () => {
+      const label = prompt('Name für den Schlüssel (zum Beispiel Wladis Handy):', 'Wladis Handy');
+      if (!label) return;
+      try {
+        const made = await api('/lotse/keys', { method: 'POST', body: { label } });
+        const d = openDialog(
+          h('h2', {}, 'Dein Lotse-Schlüssel'),
+          h('p', { class: 'hint' }, 'Kopiere ihn jetzt. Danach ist er nicht mehr zu sehen. Füge ihn in der Lotse-App ein.'),
+          h('input', { readonly: true, value: made.key, style: 'width:100%;font-family:monospace', onfocus: (e) => e.target.select() }),
+          h('div', { class: 'actions', style: 'margin-top:14px' },
+            h('button', { class: 'primary', onclick: async (e) => { try { await navigator.clipboard.writeText(made.key); e.target.textContent = 'Kopiert'; } catch { e.target.textContent = 'Bitte von Hand kopieren'; } } }, 'Kopieren'),
+            h('button', { onclick: () => { d.close(); loadLotse(); } }, 'Fertig')),
+        );
+        loadLotse();
+      } catch (ex) { alert(ex.message); }
+    } }, 'Neuen Schlüssel erzeugen')),
+    h('h3', { style: 'margin-top:22px' }, 'Lotse-Zentrale (Wissen für Lotse)'),
+    h('p', { class: 'hint' }, 'Alles, was Lotse immer wissen soll: wer du bist, was die Firma macht, Regeln, laufende Baustellen. Jeder neue Lotse liest das zuerst. Keine Passwörter oder Schlüssel hier hinein.'),
+    lotseZentrale,
+    h('div', { class: 'actions', style: 'margin-top:10px' }, h('button', { class: 'primary', onclick: async () => {
+      try { const r = await api('/lotse/zentrale', { method: 'PUT', body: { text: lotseZentrale.value } }); lotseMsg.textContent = `Zentrale gespeichert (${r.length} Zeichen).`; }
+      catch (ex) { lotseMsg.textContent = ex.message; }
+    } }, 'Zentrale speichern')),
+    lotseMsg,
+  );
+  loadLotse();
+  main.replaceChildren(h('h1', {}, 'Einstellungen'), h('p', { class: 'sub' }, 'Firma, Standorte, Pausenregel und Sätze.'), form, backupCard, mapsCard, lotseCard, agentCard, clockodoCard());
   watchPair($('firma-lat'), $('firma-lng'), sayStatus);
   watchPair($('lager-lat'), $('lager-lng'), sayStatus);
 }

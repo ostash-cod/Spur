@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Spur"
 include(":app")
+include(":lotse")

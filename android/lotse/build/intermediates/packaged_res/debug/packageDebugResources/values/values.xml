@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <style name="Theme.Lotse" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#2B2D31</item>
+        <item name="android:navigationBarColor">#F7F4EA</item>
+        <item name="android:windowBackground">#F7F4EA</item>
+    </style>
+</resources>

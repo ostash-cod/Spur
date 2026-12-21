@@ -1,0 +1,63 @@
+package de.ostash.lotse
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** Schlanker Zugriff auf den Lotse-Bereich des Spur-Servers (ohne zusätzliche Bibliotheken). */
+object Api {
+    class ApiException(val code: Int, message: String) : Exception(message)
+
+    /** Ein Vorschlag von Lotse, den die App erst nach Wladis „Gut“ ausführt. */
+    data class Action(val type: String, val kontakt: String, val text: String)
+
+    data class Reply(val text: String, val actions: List<Action>, val percent: Int)
+
+    /** Prüft Adresse und Schlüssel. Gibt zurück, ob auf dem Server schon ein Anthropic-Schlüssel steht. */
+    fun ping(ctx: Context): Boolean = JSONObject(call(ctx, "GET", "/api/lotse/ping", null)).optBoolean("claude", false)
+
+    /** [messages]: Paare aus Rolle („user“ oder „assistant“) und Text, die letzte ist Wladis Frage. */
+    fun chat(ctx: Context, messages: List<Pair<String, String>>, project: String, practice: Boolean): Reply {
+        val arr = JSONArray()
+        for ((role, text) in messages) arr.put(JSONObject().put("role", role).put("content", text))
+        val body = JSONObject().put("messages", arr).put("project", project)
+        if (practice) body.put("mode", "ueben")
+        val res = JSONObject(call(ctx, "POST", "/api/lotse/chat", body))
+        val actions = mutableListOf<Action>()
+        val list = res.optJSONArray("actions") ?: JSONArray()
+        for (i in 0 until list.length()) {
+            val a = list.getJSONObject(i)
+            actions += Action(a.optString("type"), a.optString("kontakt"), a.optString("text"))
+        }
+        return Reply(res.optString("reply"), actions, res.optInt("percent", 0))
+    }
+
+    private fun call(ctx: Context, method: String, path: String, body: JSONObject?): String {
+        val base = Prefs.serverUrl(ctx)
+        if (base.isEmpty()) throw ApiException(0, "Serveradresse fehlt")
+        val conn = URL(base + path).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 90_000 // Claude darf nachdenken und Werkzeuge nutzen
+            conn.setRequestProperty("Authorization", "Bearer ${Prefs.key(ctx)}")
+            if (body != null) {
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.doOutput = true
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
+                throw ApiException(code, msg.ifBlank { "Fehler $code" })
+            }
+            return text.ifBlank { "{}" }
+        } finally {
+            conn.disconnect()
+        }
+    }
+}
