@@ -560,7 +560,7 @@ async function berichte(main) {
                 h('td', {}, r.customer_name),
                 h('td', {}, `${dmyShort(r.from_date)} – ${dmyShort(r.to_date)}`),
                 h('td', {}, archiveStatus[r.status] ?? r.status),
-                h('td', {}, r.invoice_no ?? ''),
+                h('td', {}, r.invoice_no ?? '', r.prev_invoice_nos ? h('div', { class: 'hint', style: 'margin:0' }, `vorher ${r.prev_invoice_nos}`) : null),
                 h('td', {},
                   act('PDF', () => openPdf(`/releases/${r.id}/pdf`, `Stundennachweis ${r.sn}`).catch(fail)),
                   r.status === 'freigegeben' ? act('Entwurf ist angelegt', async () => {
@@ -570,6 +570,11 @@ async function berichte(main) {
                   r.status !== 'abgerechnet' ? act('Rechnungsnummer eintragen', async () => {
                     const no = prompt(`Rechnungsnummer aus LexOffice für ${r.sn} (zum Beispiel RE0123):`);
                     if (!no || !no.trim()) return;
+                    try { await api(`/releases/${r.id}`, { method: 'PATCH', body: { invoice_no: no.trim() } }); reload(); } catch (ex) { fail(ex); }
+                  }) : null,
+                  r.status === 'abgerechnet' ? act('Nummer ändern', async () => {
+                    const no = prompt(`Neue Rechnungsnummer für ${r.sn} (jetzt ${r.invoice_no}). Nur die Nummer ändert sich, der Zettel bleibt gleich:`, r.invoice_no ?? '');
+                    if (!no || !no.trim() || no.trim() === r.invoice_no) return;
                     try { await api(`/releases/${r.id}`, { method: 'PATCH', body: { invoice_no: no.trim() } }); reload(); } catch (ex) { fail(ex); }
                   }) : null,
                   r.status === 'freigegeben' ? act('Zurückziehen', async () => {
@@ -979,6 +984,31 @@ function contactsFromFiles(csvTexts, vcfTexts) {
   return contacts;
 }
 
+// „Offene Tage prüfen“ in der Kundenliste: Wochenansicht beim ersten offenen Tag, nur dieser Kunde (Prüfmodus).
+// Ist beim Kunden noch nichts als abgerechnet markiert, würde es auf den allerersten Tag springen: dann nach dem Anfangsdatum fragen.
+async function checkOpenDays(c) {
+  try {
+    const b = await api(`/customers/${c.id}/billing`);
+    let days = b.open_days ?? [];
+    if (!days.length) return alert(`${c.name}: Nichts offen.`);
+    if (!b.last_upto) {
+      const first = days[0].date;
+      const ans = prompt(`${c.name}: Es ist noch nichts als abgerechnet markiert. Ab welchem Datum soll geprüft werden? (TT.MM.JJJJ)\nLeer lassen = ab dem ersten Tag (${dmyShort(first)}).`, '');
+      if (ans === null) return;
+      const m = ans.trim().match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+      if (ans.trim() && !m) return alert('Bitte das Datum so schreiben: 01.11.2026');
+      if (m) {
+        const iso = `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+        days = days.filter((d) => d.date >= iso);
+        if (!days.length) return alert('Ab diesem Datum ist nichts offen.');
+      }
+    }
+    location.hash = `#/woche/${days[0].users[0].user_id}/${days[0].date}/${c.id}`;
+  } catch (ex) {
+    alert(ex.message);
+  }
+}
+
 async function kunden(main) {
   const [sites, customers] = await Promise.all([api('/sites?all=1'), api('/customers')]);
   const showArchived = sessionStorageGet('show-archived') === '1';
@@ -1054,6 +1084,7 @@ async function kunden(main) {
       h(
         'td',
         { class: 'actions', style: 'min-width:200px' },
+        c.archived ? null : h('button', { class: 'small primary', title: 'Springt in die Wochenansicht zum ersten offenen Tag dieses Kunden', onclick: () => checkOpenDays(c) }, 'Offene Tage prüfen'),
         h('button', { class: 'small', onclick: () => customerDialog(c) }, 'Bearbeiten'),
         c.archived ? null : h('button', { class: 'small', onclick: () => siteDialog(null, customers, 'baustelle', { customer_id: c.id, address: c.address ?? '' }) }, '+ Baustelle'),
         h(
@@ -1877,6 +1908,18 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
     const rate = billableBlock(b) ? rateOf(b.site) : null;
     const hours = (b.end - b.start) / 3600000;
     const isSeg = b.type === 'site' && b.seg?.id != null;
+    // Kostenlos: Arbeit bei einem Kunden bleibt im Bericht sichtbar, kostet aber 0 €. Termine (Besichtigung ...) haben ihren eigenen Dialog.
+    const canFree = isSeg && b.seg.kind === 'work' && !b.seg.activity && b.site && !b.site.system && b.site.kind !== 'haendler';
+    const isFree = canFree && b.seg.billing === 'free';
+    const toggleFree = async () => {
+      try {
+        await api(`/segments/${b.seg.id}`, { method: 'PATCH', body: { billing: isFree ? null : 'free' } });
+        d.close();
+        route();
+      } catch (ex) {
+        alert(ex.message);
+      }
+    };
     const pics = h('div', { class: 'row', style: 'gap:8px;margin-top:8px;min-height:82px' });
     const edge = b.type === 'travel' && !b.gap ? travelEdge(b.day, b) : null;
     const iconBtn = (label, onclick, extra = {}) => h('button', { class: 'small', onclick, ...extra }, label);
@@ -1886,10 +1929,12 @@ function makeBlockTools({ user, sites, siteById, rateOf, noteFor, photosFor, inD
       b.site?.customer_name ? h('p', { class: 'hint', style: 'margin:2px 0 0' }, b.site.customer_name) : null,
       note ? h('p', { class: 'wnote-pop' }, note.text) : null,
       h('p', { style: 'margin:12px 0 4px' }, `${fmtTime(b.start)} – ${fmtTime(b.end)} Uhr · ${fmtH(b.end - b.start)}`),
+      canFree && isFree ? h('p', { style: 'margin:0' }, 'Kostenlos: im Bericht mit 0 €. Der Lohn ändert sich nicht.') : null,
       rate != null ? h('p', { style: 'margin:0' }, `${fmtEuro(hours * rate)} · ${showNum(rate)} €/h`) : billableBlock(b) ? h('p', { class: 'hint', style: 'margin:0' }, 'Kein Stundensatz beim Kunden eingetragen.') : null,
       nPhotos ? pics : null,
       h('div', { class: 'actions', style: 'margin-top:14px;flex-wrap:wrap' },
         isSeg ? iconBtn('✎ Bearbeiten', () => { d.close(); editSegmentDialog(b, pd, note); }, { class: 'primary' }) : null,
+        canFree ? iconBtn(isFree ? 'Wieder berechnen' : 'Kostenlos (0 €)', toggleFree) : null,
         isSeg ? iconBtn('Teilen', () => { d.close(); splitDialog(b); }) : null,
         isSeg && ['work', 'break', 'private'].includes(b.seg.kind) ? iconBtn('Kopieren', () => {
           const st = b.site;
@@ -2091,7 +2136,7 @@ function timelineView(day, siteById, onTrip, onVisit, onBlock) {
       const fg = isLight(color) ? '#1B1C1E' : '#FFFFFF';
       const name = b.seg.kind === 'break' ? 'Pause' : b.seg.kind === 'private' ? 'Privat' : b.site?.name ?? 'Ohne Baustelle';
       const act = b.seg.activity ? ACTIVITY_NAME[b.seg.activity] : null;
-      const billNote = act ? ` · ${BILLING_NAME[b.seg.billing ?? 'free']}` : '';
+      const billNote = act ? ` · ${BILLING_NAME[b.seg.billing ?? 'free']}` : b.seg.kind === 'work' && b.seg.billing === 'free' ? ' · kostenlos' : '';
       const actStyle = act ? `background:repeating-linear-gradient(135deg,#6A4C93 0 12px,${color} 12px 24px);color:#1B1C1E;cursor:pointer;` : `background:${color};color:${fg};`;
       box.append(
         h(
@@ -2728,6 +2773,10 @@ async function tagesansicht(main, userId, dateStr) {
   // Rechte Spalte: Zettel, Hinweise, Notizen und Fotos. Links bleiben die Balken.
   const right = [];
   if (sheetCard) right.push(sheetCard);
+  // Tag aus Clockodo übernommen: hat nie einen Zettel, also keine Warnung „Zettel fehlt“.
+  else if (days.length && days.every((d) => String(d.client_id ?? '').startsWith('clk-'))) {
+    right.push(h('div', { class: 'card' }, h('p', { class: 'hint ok', style: 'margin:0' }, 'Aus Clockodo übernommen. Für diesen Tag gibt es keinen Zettel.')));
+  }
   // Eigener Tag ohne Zettel (die Handy-App sperrt Tage nach 7 Tagen): Zettel aus den aufgezeichneten Zeiten anlegen.
   // Bei Mitarbeitern gibt es das bewusst nicht: ihre Zeiten sind erst sichtbar, wenn sie den Tag selbst abgeben.
   else if (userId === me.id && days.length && days.every((d) => d.ended_at != null)) {
@@ -2804,7 +2853,7 @@ const fmtEuro = (v) => v.toLocaleString('de-DE', { minimumFractionDigits: 2, max
 const fmtH = (ms) => { const m = Math.round(ms / 60000); return `${Math.floor(m / 60)}:${pad2(m % 60)} h`; };
 
 // Ein Block zählt als Arbeit beim Kunden (für den Betrag), wenn er auf einer echten Baustelle liegt und nicht Pause/Privat ist.
-const billableBlock = (b) => b.type === 'site' && b.site && !b.site.system && b.site.kind !== 'haendler' && b.seg.kind === 'work' && !(b.seg.activity && (b.seg.billing ?? 'free') !== 'bill');
+const billableBlock = (b) => b.type === 'site' && b.site && !b.site.system && b.site.kind !== 'haendler' && b.seg.kind === 'work' && !(b.seg.activity ? (b.seg.billing ?? 'free') !== 'bill' : b.seg.billing === 'free');
 
 // --- Kundenansicht mit Abrechnung -------------------------------------------
 const dmyShort = (k) => (k ? k.split('-').reverse().join('.') : '');
@@ -2876,7 +2925,7 @@ async function kunde(main, idArg) {
       h('span', { class: 'hint', style: 'margin-left:8px' }, `ab ${dmyShort(ws)}`),
       ...days.map((day) => h('div', { style: 'margin:2px 0 2px 12px' },
         `${wdOf(day.date)} ${dmyShort(day.date).slice(0, 6)} `,
-        ...day.users.flatMap((u) => [h('a', { href: `#/woche/${u.user_id}/${day.date}/${id}` }, `${u.name} ${showNum(u.hours)} h`), u.submitted ? ' ' : h('span', { class: 'error', title: 'Noch nicht abgegeben' }, ' ⚠ '), ' · ']).slice(0, -1),
+        ...day.users.flatMap((u) => [h('a', { href: `#/woche/${u.user_id}/${day.date}/${id}` }, `${u.name} ${showNum(u.hours)} h`), u.submitted ? (u.from_clockodo ? h('span', { class: 'hint', title: 'Aus Clockodo übernommen, hat keinen Zettel' }, ' (Clockodo) ') : ' ') : h('span', { class: 'error', title: 'Noch nicht abgegeben' }, ' ⚠ '), ' · ']).slice(0, -1),
       )),
     );
   });
@@ -2973,7 +3022,8 @@ async function woche(main, userArg, dateStr, custArg) {
       - blocks.filter((b) => b.isPrivate || b.gap).reduce((a, b) => a + (b.end - b.start), 0); // „nicht erfasst“ zählt nicht
     const money = blocks.filter(billableBlock).reduce((a, b) => a + ((b.end - b.start) / 3600000) * (rateOf(b.site) ?? 0), 0);
     const submitted = sheets.some((sh) => sh.date === key);
-    return { d, key, list, blocks, work: Math.max(0, work), money, submitted,
+    const fromClockodo = !submitted && list.length > 0 && list.every((x) => String(x.client_id ?? '').startsWith('clk-')); // aus Clockodo: hat nie einen Zettel
+    return { d, key, list, blocks, work: Math.max(0, work), money, submitted, fromClockodo,
       start: list.length ? Math.min(...list.map((x) => x.started_at)) : null,
       end: list.length ? Math.max(...list.map((x) => x.ended_at ?? Date.now())) : null };
   });
@@ -3245,7 +3295,7 @@ async function woche(main, userArg, dateStr, custArg) {
         ...cols.map(({ pd, i }) => h('div', { class: `wday${pd.key === today ? ' today' : ''}`, onclick: () => { try { sessionStorage.setItem('spur-woche-kunde', cid ? String(cid) : ''); } catch { /* egal */ } location.hash = `#/mitarbeiter/${user.id}/${pd.key}`; }, title: 'Tagesansicht öffnen' },
           h('strong', {}, `${pad2(pd.d.getDate())} ${WEEKDAYS[i]}`),
           dayMarks.has(pd.key) ? h('div', { class: `daymark ${dayMarks.get(pd.key)}` }, MARK_NAME[dayMarks.get(pd.key)]) : null,
-          pd.list.length && !pd.submitted ? h('div', { class: 'hint', style: 'margin:0', title: 'Der Zettel dieses Tages ist noch nicht abgegeben' }, '● nicht abgegeben') : null,
+          pd.list.length && !pd.submitted && !pd.fromClockodo ? h('div', { class: 'hint', style: 'margin:0', title: 'Der Zettel dieses Tages ist noch nicht abgegeben' }, '● nicht abgegeben') : null,
           pcust && pd.blocks.some((b) => b.type === 'site' && b.site?.customer_id === cid)
             ? h('div', { class: 'hint', style: 'margin:0' }, billing.last_upto && pd.key <= billing.last_upto ? '✓ abgerechnet' : '● offen') : null)),
       ),
@@ -3258,7 +3308,7 @@ async function woche(main, userArg, dateStr, custArg) {
             h('strong', {}, fmtH(pd.work)),
             h('div', {}, `${fmtTime(pd.start)} – ${fmtTime(pd.end)}`),
             pd.money ? h('div', {}, fmtEuro(pd.money)) : null,
-            h('div', { class: pd.submitted ? 'hint ok' : 'hint warn' }, pd.submitted ? 'abgegeben ✓' : 'noch nicht abgegeben'),
+            h('div', { class: pd.submitted || pd.fromClockodo ? 'hint ok' : 'hint warn' }, pd.submitted ? 'abgegeben ✓' : pd.fromClockodo ? 'aus Clockodo' : 'noch nicht abgegeben'),
           ] : h('span', { class: 'hint' }, '–'),
           ...loose.map((n) => h('div', { class: 'wnote loose' }, n.text)),
         )),

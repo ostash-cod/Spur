@@ -289,3 +289,12 @@ test('Zwei Besuche am Tag: zwei Zeilen, gleiche Tagesstunden, jeder mit eigenem 
   assert.equal(paused.rows[0].persons.length, 1);
   assert.equal(paused.rows[0].blocks, undefined);
 });
+
+test('Anfahrt-Seite entfällt bei 0 €, bleibt bei Betrag oder Warnung', async () => {
+  const { hasTravelPage } = await import('../src/report.js');
+  const days = [{ label: 'x' }];
+  assert.equal(hasTravelPage({}), false);
+  assert.equal(hasTravelPage({ travel: { days, totals: { timeAmount: 0, kmAmount: 0 } } }), false);
+  assert.equal(hasTravelPage({ travel: { days, totals: { timeAmount: 0, kmAmount: 12.5 } } }), true);
+  assert.equal(hasTravelPage({ travel: { days, warnings: ['Adresse fehlt'], totals: { timeAmount: 0, kmAmount: 0 } } }), true);
+});
