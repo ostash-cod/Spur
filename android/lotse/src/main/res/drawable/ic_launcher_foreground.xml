@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lotse: Kompass in Firmengelb auf anthrazitem Grund (Spur hat gelben Grund, so sind die beiden Apps gut zu unterscheiden). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Ring -->
+    <path
+        android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z"
+        android:strokeColor="#F5C400"
+        android:strokeWidth="3.5"
+        android:fillColor="#00000000" />
+    <!-- Himmelsrichtungen -->
+    <path android:pathData="M54,24 L54,31 M54,77 L54,84 M24,54 L31,54 M77,54 L84,54"
+        android:strokeColor="#F5C400" android:strokeWidth="3.5" android:strokeLineCap="round" />
+    <!-- Nadel, leicht gedreht -->
+    <group android:rotation="40" android:pivotX="54" android:pivotY="54">
+        <path android:pathData="M54,29 L60,54 L48,54 Z" android:fillColor="#F5C400" />
+        <path android:pathData="M54,79 L60,54 L48,54 Z" android:fillColor="#F7F4EA" />
+    </group>
+    <!-- Mitte -->
+    <path android:pathData="M54,50.5 A3.5,3.5 0 1,1 53.99,50.5 Z" android:fillColor="#2B2D31" />
+</vector>

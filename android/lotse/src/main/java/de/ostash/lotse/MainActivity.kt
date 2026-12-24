@@ -431,6 +431,13 @@ fun SettingsScreen(vm: LotseViewModel, firstTime: Boolean, onClose: () -> Unit) 
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
+                Text("Google-Spracherkennung", fontSize = 20.sp)
+                Text(vm.recognizerLabel, fontSize = 15.sp, color = Anthrazit.copy(alpha = 0.7f))
+            }
+            Switch(vm.preferGoogle, { vm.changePreferGoogle(it) })
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
                 Text("Stimme", fontSize = 20.sp)
                 Text(vm.voiceLabel, fontSize = 15.sp, color = Anthrazit.copy(alpha = 0.7f))
             }

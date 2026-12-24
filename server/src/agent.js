@@ -135,68 +135,73 @@ export function registerAgentRoutes(app, { db, requireAdmin }) {
 
   // Abgegebene Tageszettel. Filter: from, to (Datum JJJJ-MM-TT, Pflicht), site_id, customer_id, user_id, status (all | confirmed).
   app.get('/api/agent/entries', { preHandler: requireAgent }, async (req, reply) => {
-    const q = req.query ?? {};
-    if (!DATE_RE.test(q.from ?? '') || !DATE_RE.test(q.to ?? '') || q.to < q.from) {
-      return reply.code(400).send({ error: 'from und to (JJJJ-MM-TT) werden gebraucht' });
-    }
-    const statusFilter = q.status ?? 'all';
-    if (!['all', 'confirmed'].includes(statusFilter)) return reply.code(400).send({ error: 'status: all oder confirmed' });
-    const siteId = q.site_id != null ? Number(q.site_id) : null;
-    const customerId = q.customer_id != null ? Number(q.customer_id) : null;
-    const userId = q.user_id != null ? Number(q.user_id) : null;
-
-    const sites = new Map(db.prepare('SELECT s.id, s.name, s.customer_id, c.name AS customer_name, c.hourly_rate FROM sites s LEFT JOIN customers c ON c.id = s.customer_id').all().map((s) => [s.id, s]));
-    const rows = db.prepare('SELECT sh.*, u.name AS user_name FROM sheets sh JOIN users u ON u.id = sh.user_id WHERE sh.date >= ? AND sh.date <= ? ORDER BY sh.date, u.name').all(q.from, q.to);
-    const weekStmt = db.prepare('SELECT status FROM week_sheets WHERE user_id = ? AND week_start = ?');
-    const noteStmt = db.prepare('SELECT site_id, kind, text FROM notes WHERE user_id = ? AND date = ?');
-
-    const matches = (l) => {
-      const s = l.site_id != null ? sites.get(l.site_id) : null;
-      if (siteId != null && l.site_id !== siteId) return false;
-      if (customerId != null && s?.customer_id !== customerId) return false;
-      return true;
-    };
-    const filtered = siteId != null || customerId != null;
-
-    const out = [];
-    for (const r of rows) {
-      if (userId != null && r.user_id !== userId) continue;
-      const wk = weekStmt.get(r.user_id, mondayOfDate(r.date))?.status ?? null;
-      if (statusFilter === 'confirmed' && wk !== 'confirmed') continue;
-      const d = JSON.parse(r.data);
-      const lines = d.lines.map((l, i) => {
-        const s = l.site_id != null ? sites.get(l.site_id) : null;
-        return {
-          kind: l.kind, kind_name: KIND_NAME[l.kind] ?? l.kind,
-          site_id: l.site_id, site_name: s?.name ?? null, customer_id: s?.customer_id ?? null, customer_name: s?.customer_name ?? null,
-          hourly_rate: s?.hourly_rate ?? null,
-          from: fmtLocal(l.from), to: fmtLocal(l.to), hours: hours(l.to - l.from),
-          km: l.km, vehicle: l.vehicle,
-          _raw: l, _i: i,
-        };
-      });
-      if (filtered) {
-        // Treffer sind Zeilen der Baustelle; Fahrten direkt davor oder danach gehören dazu (Anfahrt und Abfahrt).
-        const hit = lines.map((l) => matches(l._raw));
-        if (!hit.some(Boolean)) continue;
-        lines.forEach((l, i) => {
-          l.site_match = !!hit[i];
-          l.adjacent_travel = !hit[i] && l.kind === 'travel' && (!!hit[i - 1] || !!hit[i + 1]);
-        });
-      }
-      for (const l of lines) { delete l._raw; delete l._i; }
-      const grossMs = d.end - d.start;
-      out.push({
-        date: r.date, user_id: r.user_id, user_name: r.user_name,
-        start: fmtLocal(d.start), end: fmtLocal(d.end), pause_min: d.pause_min,
-        gross_hours: hours(grossMs), net_hours: hours(Math.max(0, grossMs - d.pause_min * 60000)),
-        submitted_at: fmtLocal(r.submitted_at),
-        week_status: wk ?? 'abgegeben',
-        week_status_text: wk ? WEEK_STATUS[wk] : 'abgegeben, Woche noch nicht geschickt',
-        lines,
-        notes: noteStmt.all(r.user_id, r.date).map((n) => ({ site_id: n.site_id, kind: n.kind, text: n.text })),
-      });
-    }
-    return out;
+    const r = agentEntries(db, req.query ?? {});
+    return r.error ? reply.code(400).send({ error: r.error }) : r.rows;
   });
+}
+
+/** Abgegebene Tageszettel (ohne GPS). Filter in [q]: from, to (Pflicht), site_id, customer_id, user_id, status. Gibt { rows } oder { error } zurück. */
+export function agentEntries(db, q) {
+  if (!DATE_RE.test(q.from ?? '') || !DATE_RE.test(q.to ?? '') || q.to < q.from) {
+    return { error: 'from und to (JJJJ-MM-TT) werden gebraucht' };
+  }
+  const statusFilter = q.status ?? 'all';
+  if (!['all', 'confirmed'].includes(statusFilter)) return { error: 'status: all oder confirmed' };
+  const siteId = q.site_id != null ? Number(q.site_id) : null;
+  const customerId = q.customer_id != null ? Number(q.customer_id) : null;
+  const userId = q.user_id != null ? Number(q.user_id) : null;
+
+  const sites = new Map(db.prepare('SELECT s.id, s.name, s.customer_id, c.name AS customer_name, c.hourly_rate FROM sites s LEFT JOIN customers c ON c.id = s.customer_id').all().map((s) => [s.id, s]));
+  const rows = db.prepare('SELECT sh.*, u.name AS user_name FROM sheets sh JOIN users u ON u.id = sh.user_id WHERE sh.date >= ? AND sh.date <= ? ORDER BY sh.date, u.name').all(q.from, q.to);
+  const weekStmt = db.prepare('SELECT status FROM week_sheets WHERE user_id = ? AND week_start = ?');
+  const noteStmt = db.prepare('SELECT site_id, kind, text FROM notes WHERE user_id = ? AND date = ?');
+
+  const matches = (l) => {
+    const s = l.site_id != null ? sites.get(l.site_id) : null;
+    if (siteId != null && l.site_id !== siteId) return false;
+    if (customerId != null && s?.customer_id !== customerId) return false;
+    return true;
+  };
+  const filtered = siteId != null || customerId != null;
+
+  const out = [];
+  for (const r of rows) {
+    if (userId != null && r.user_id !== userId) continue;
+    const wk = weekStmt.get(r.user_id, mondayOfDate(r.date))?.status ?? null;
+    if (statusFilter === 'confirmed' && wk !== 'confirmed') continue;
+    const d = JSON.parse(r.data);
+    const lines = d.lines.map((l, i) => {
+      const s = l.site_id != null ? sites.get(l.site_id) : null;
+      return {
+        kind: l.kind, kind_name: KIND_NAME[l.kind] ?? l.kind,
+        site_id: l.site_id, site_name: s?.name ?? null, customer_id: s?.customer_id ?? null, customer_name: s?.customer_name ?? null,
+        hourly_rate: s?.hourly_rate ?? null,
+        from: fmtLocal(l.from), to: fmtLocal(l.to), hours: hours(l.to - l.from),
+        km: l.km, vehicle: l.vehicle,
+        _raw: l, _i: i,
+      };
+    });
+    if (filtered) {
+      // Treffer sind Zeilen der Baustelle; Fahrten direkt davor oder danach gehören dazu (Anfahrt und Abfahrt).
+      const hit = lines.map((l) => matches(l._raw));
+      if (!hit.some(Boolean)) continue;
+      lines.forEach((l, i) => {
+        l.site_match = !!hit[i];
+        l.adjacent_travel = !hit[i] && l.kind === 'travel' && (!!hit[i - 1] || !!hit[i + 1]);
+      });
+    }
+    for (const l of lines) { delete l._raw; delete l._i; }
+    const grossMs = d.end - d.start;
+    out.push({
+      date: r.date, user_id: r.user_id, user_name: r.user_name,
+      start: fmtLocal(d.start), end: fmtLocal(d.end), pause_min: d.pause_min,
+      gross_hours: hours(grossMs), net_hours: hours(Math.max(0, grossMs - d.pause_min * 60000)),
+      submitted_at: fmtLocal(r.submitted_at),
+      week_status: wk ?? 'abgegeben',
+      week_status_text: wk ? WEEK_STATUS[wk] : 'abgegeben, Woche noch nicht geschickt',
+      lines,
+      notes: noteStmt.all(r.user_id, r.date).map((n) => ({ site_id: n.site_id, kind: n.kind, text: n.text })),
+    });
+  }
+  return { rows: out };
 }

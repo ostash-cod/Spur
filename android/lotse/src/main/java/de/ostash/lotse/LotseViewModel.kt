@@ -50,6 +50,8 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
     var readAloud by mutableStateOf(Prefs.readAloud(app))
     var practice by mutableStateOf(Prefs.practice(app))
     var setUp by mutableStateOf(Prefs.isSetUp(app))
+    var recognizerLabel by mutableStateOf(Listener.describe(app))
+    var preferGoogle by mutableStateOf(Prefs.preferGoogle(app))
     var voiceLabel by mutableStateOf("Beste deutsche Stimme des Handys")
 
     // Gesprächsmodus: Lotse hört nach jeder Antwort von selbst wieder zu, auch bei gesperrtem Bildschirm.
@@ -378,6 +380,15 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
                 // Kein Netz oder Server weg: still bleiben, beim nächsten Mal wieder versuchen.
             }
         }
+    }
+
+    // --- Spracherkennung ---
+
+    fun changePreferGoogle(on: Boolean) {
+        preferGoogle = on
+        Prefs.setPreferGoogle(ctx, on)
+        listener?.stop(); listener = null // beim nächsten Sprechen mit der gewählten Erkennung neu anlegen
+        recognizerLabel = Listener.describe(ctx)
     }
 
     // --- Stimme ---

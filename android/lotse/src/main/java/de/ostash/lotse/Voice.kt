@@ -1,9 +1,11 @@
 package de.ostash.lotse
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
@@ -23,9 +25,44 @@ class Listener(
 
     fun available(): Boolean = SpeechRecognizer.isRecognitionAvailable(ctx)
 
+    companion object {
+        private const val GOOGLE_PKG = "com.google.android.googlequicksearchbox"
+        private const val GOOGLE_SERVICE = "com.google.android.voicesearch.serviceapi.GoogleRecognitionService"
+
+        /** Namen und Fachwörter, die die Erkennung bevorzugen soll (ab Android 13). */
+        val BIAS = arrayListOf(
+            "Micha", "Sergi", "Mykhaylo", "Serhii", "Wladi", "Lotse", "Spur", "Vahl", "Feichtetstraße", "Pöcking",
+            "Bauer", "Lexware", "MyHammer", "Fliesen", "Trockenbau", "Estrich", "Silikon", "Stundennachweis", "Briefkasten",
+        )
+
+        private fun services(ctx: Context) =
+            ctx.packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0).map { it.serviceInfo.packageName to it.serviceInfo.name }
+
+        /** Ist die Google-Erkennung auf dem Handy installiert? */
+        fun googleAvailable(ctx: Context): Boolean = services(ctx).any { it.first == GOOGLE_PKG }
+
+        private fun friendly(pkg: String): String = when {
+            pkg == GOOGLE_PKG || pkg.contains("google") -> "Google"
+            pkg.contains("samsung") || pkg.contains("bixby") -> "Samsung"
+            else -> pkg
+        }
+
+        /** Für die Einstellungen: welche Spracherkennung läuft. */
+        fun describe(ctx: Context): String {
+            val all = services(ctx).map { friendly(it.first) }.distinct()
+            val chosen = if (Prefs.preferGoogle(ctx) && googleAvailable(ctx)) "Google (von dir gewählt)" else {
+                val def = runCatching { android.provider.Settings.Secure.getString(ctx.contentResolver, "voice_recognition_service") }.getOrNull()
+                    ?.substringBefore('/')?.takeIf { it.isNotBlank() }?.let { friendly(it) }
+                (def ?: "Standard des Handys") + " (Standard)"
+            }
+            return "Läuft: $chosen. Auf dem Handy vorhanden: ${if (all.isEmpty()) "keine" else all.joinToString(", ")}."
+        }
+    }
+
     fun start() {
         stop()
-        val r = SpeechRecognizer.createSpeechRecognizer(ctx)
+        val google = Prefs.preferGoogle(ctx) && googleAvailable(ctx)
+        val r = if (google) SpeechRecognizer.createSpeechRecognizer(ctx, ComponentName(GOOGLE_PKG, GOOGLE_SERVICE)) else SpeechRecognizer.createSpeechRecognizer(ctx)
         rec = r
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
@@ -59,6 +96,7 @@ class Listener(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            if (android.os.Build.VERSION.SDK_INT >= 33) putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, BIAS)
             // Wladi macht beim Reden kleine Pausen: nicht zu früh abschneiden.
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)

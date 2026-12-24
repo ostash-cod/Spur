@@ -12,8 +12,8 @@ android {
         applicationId = "de.ostash.lotse"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.3.1"
     }
 
     // Eigener Signaturschluessel fuer Lotse (liegt NICHT im Repo). Pfad und Passwort kommen aus

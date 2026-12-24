@@ -34,6 +34,10 @@ object Prefs {
     fun voice(c: Context): String = sp(c).getString("voice", "") ?: ""
     fun setVoice(c: Context, name: String) { sp(c).edit().putString("voice", name).apply() }
 
+    /** Google-Spracherkennung bevorzugen (falls auf dem Handy vorhanden), statt der Standard-Erkennung des Handys. */
+    fun preferGoogle(c: Context): Boolean = sp(c).getBoolean("prefer_google", false)
+    fun setPreferGoogle(c: Context, on: Boolean) { sp(c).edit().putBoolean("prefer_google", on).apply() }
+
     fun chatJson(c: Context): String = sp(c).getString("chat", "[]") ?: "[]"
     fun setChatJson(c: Context, json: String) { sp(c).edit().putString("chat", json).apply() }
     fun percent(c: Context): Int = sp(c).getInt("percent", 0)

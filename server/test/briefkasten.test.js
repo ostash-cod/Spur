@@ -126,7 +126,7 @@ test('Lotse-System: kurze Antworten sind fest eingebaut', async () => {
   await call('POST', '/api/lotse/chat', lotse, { messages: [{ role: 'user', content: 'Hallo' }] });
   assert.match(seen.system, /höchstens zwei, drei kurzen Sätzen/);
   assert.ok(seen.max_tokens <= 800);
-  assert.deepEqual(seen.tools.map((t) => t.name).sort(), ['anrufen', 'auftrag_an_agent', 'baustellen', 'briefkasten_lesen', 'mail_vorbereiten', 'offene_stunden', 'whatsapp_vorbereiten']);
+  assert.deepEqual(seen.tools.map((t) => t.name).sort(), ['anrufen', 'auftrag_an_agent', 'baustellen', 'briefkasten_lesen', 'kunden', 'mail_vorbereiten', 'offene_stunden', 'tage_der_mitarbeiter', 'whatsapp_vorbereiten']);
 });
 
 test('Lotse-App-Update: nur mit Lotse-Schlüssel, 404 ohne Datei, mit Datei Version und Download', async () => {
@@ -154,4 +154,45 @@ test('Lotse-App-Update: nur mit Lotse-Schlüssel, 404 ohne Datei, mit Datei Vers
   assert.equal(dl.headers['content-type'], 'application/vnd.android.package-archive');
   assert.equal(dl.rawPayload.toString(), 'APKDATA');
   assert.equal((await app.inject({ method: 'GET', url: '/api/lotse/app.apk' })).statusCode, 401);
+});
+
+test('Lotse-Werkzeug „tage_der_mitarbeiter“ und „kunden“: liest abgegebene Tage, Spitznamen, keine GPS', async () => {
+  const seen = [];
+  let round = 0;
+  const fake = async (url, o) => {
+    const body = JSON.parse(o.body);
+    round += 1;
+    if (round === 1) {
+      return { ok: true, status: 200, json: async () => ({ stop_reason: 'tool_use', content: [
+        { type: 'tool_use', id: 'a', name: 'tage_der_mitarbeiter', input: { von: '2026-11-23', bis: '2026-11-23', mitarbeiter: 'Micha' } },
+        { type: 'tool_use', id: 'b', name: 'tage_der_mitarbeiter', input: { von: '2026-11-23', mitarbeiter: 'Peter' } },
+        { type: 'tool_use', id: 'c', name: 'tage_der_mitarbeiter', input: { von: '2026-01-01', bis: '2026-12-31' } },
+        { type: 'tool_use', id: 'd', name: 'tage_der_mitarbeiter', input: { von: '2026-11-24' } },
+        { type: 'tool_use', id: 'e', name: 'kunden', input: { suche: 'muster' } },
+      ], usage: { input_tokens: 10, output_tokens: 1 } }) };
+    }
+    seen.push(...body.messages[body.messages.length - 1].content.map((x) => x.content));
+    return { ok: true, status: 200, json: async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 10, output_tokens: 1 } }) };
+  };
+  const { db, call, at, lotse } = await setup(fake);
+  await call('PUT', '/api/lotse/anthropic-key', at, { key: KEY });
+  const misha = createUser(db, { name: 'Misha' });
+  createUser(db, { name: 'Serhii' });
+  const cu = db.prepare("INSERT INTO customers (name, hourly_rate, city, phone) VALUES ('Frau Muster', 60, 'Feldafing', '0176 1')").run().lastInsertRowid;
+  const si = db.prepare("INSERT INTO sites (customer_id, name, address, color) VALUES (?, 'Feldafing', 'Seestr. 1', '#fff')").run(cu).lastInsertRowid;
+  const t0 = Date.parse('2026-11-23T06:00:00Z');
+  db.prepare('INSERT INTO sheets (user_id, date, submitted_at, data) VALUES (?, ?, ?, ?)').run(misha.id, '2026-11-23', t0, JSON.stringify({
+    start: t0, end: t0 + 8 * 3600000, pause_min: 30,
+    lines: [{ kind: 'work', site_id: Number(si), from: t0 + 3600000, to: t0 + 7 * 3600000, km: null, vehicle: null }],
+  }));
+  await call('POST', '/api/lotse/chat', lotse, { messages: [{ role: 'user', content: 'Was hat Micha gemacht?' }] });
+  assert.match(seen[0], /"mitarbeiter":"Misha"/);
+  assert.match(seen[0], /"netto_stunden":7\.5/);
+  assert.match(seen[0], /Feldafing/);
+  assert.ok(!/points|gps/i.test(seen[0]));
+  assert.match(seen[1], /Mitarbeiter nicht gefunden\. In Spur gibt es: .*Misha/);
+  assert.match(seen[2], /Höchstens 31 Tage/);
+  assert.match(seen[3], /Keine abgegebenen Tage/);
+  assert.match(seen[4], /"name":"Frau Muster"/);
+  assert.match(seen[4], /"stundensatz":60/);
 });
