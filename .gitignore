@@ -8,3 +8,6 @@ android/local.properties
 *.zip
 .DS_Store
 !apk/spur.apk
+
+# Lotse-Build (wird beim Bauen erzeugt, gehoert nicht ins Repo)
+android/lotse/build/
