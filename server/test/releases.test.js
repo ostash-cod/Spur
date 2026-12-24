@@ -157,3 +157,17 @@ test('Agent mit Recht „melden“: Rechnungsnummer macht den Zettel „abgerech
   // von Hand für den zweiten Zettel
   assert.equal((await call('PATCH', `/api/releases/${b.id}`, { invoice_no: 'RE26056' })).statusCode, 200);
 });
+
+test('Rechnungsnummer nachträglich ändern: neue Nummer in Zettel, PDF und Markierung, alte Nummer wird gemerkt', async () => {
+  const { db, call, cust } = await setup();
+  const a = (await call('POST', '/api/reports/release', { customer_id: cust, type: 'range', from: '2026-11-20', to: '2026-11-23', options: {} })).json();
+  await call('PATCH', `/api/releases/${a.id}`, { invoice_no: 'RE26055' });
+  assert.equal((await call('PATCH', `/api/releases/${a.id}`, { invoice_no: 'RE26066' })).statusCode, 200);
+  const row = db.prepare('SELECT status, invoice_no, prev_invoice_nos FROM report_releases WHERE id = ?').get(a.id);
+  assert.equal(row.status, 'abgerechnet'); assert.equal(row.invoice_no, 'RE26066'); assert.equal(row.prev_invoice_nos, 'RE26055');
+  assert.equal(db.prepare('SELECT invoice_no FROM billing_marks WHERE customer_id = ?').get(cust).invoice_no, 'RE26066');
+  const list = (await call('GET', '/api/releases')).json();
+  assert.equal(list[0].prev_invoice_nos, 'RE26055');
+  const pdf = await call('GET', `/api/releases/${a.id}/pdf`);
+  assert.match(decodeURIComponent(pdf.headers['content-disposition']), /Rechnung RE26066/);
+});

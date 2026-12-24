@@ -560,7 +560,7 @@ async function berichte(main) {
                 h('td', {}, r.customer_name),
                 h('td', {}, `${dmyShort(r.from_date)} – ${dmyShort(r.to_date)}`),
                 h('td', {}, archiveStatus[r.status] ?? r.status),
-                h('td', {}, r.invoice_no ?? ''),
+                h('td', {}, r.invoice_no ?? '', r.prev_invoice_nos ? h('div', { class: 'hint', style: 'margin:0' }, `vorher ${r.prev_invoice_nos}`) : null),
                 h('td', {},
                   act('PDF', () => openPdf(`/releases/${r.id}/pdf`, `Stundennachweis ${r.sn}`).catch(fail)),
                   r.status === 'freigegeben' ? act('Entwurf ist angelegt', async () => {
@@ -570,6 +570,11 @@ async function berichte(main) {
                   r.status !== 'abgerechnet' ? act('Rechnungsnummer eintragen', async () => {
                     const no = prompt(`Rechnungsnummer aus LexOffice für ${r.sn} (zum Beispiel RE0123):`);
                     if (!no || !no.trim()) return;
+                    try { await api(`/releases/${r.id}`, { method: 'PATCH', body: { invoice_no: no.trim() } }); reload(); } catch (ex) { fail(ex); }
+                  }) : null,
+                  r.status === 'abgerechnet' ? act('Nummer ändern', async () => {
+                    const no = prompt(`Neue Rechnungsnummer für ${r.sn} (jetzt ${r.invoice_no}). Nur die Nummer ändert sich, der Zettel bleibt gleich:`, r.invoice_no ?? '');
+                    if (!no || !no.trim() || no.trim() === r.invoice_no) return;
                     try { await api(`/releases/${r.id}`, { method: 'PATCH', body: { invoice_no: no.trim() } }); reload(); } catch (ex) { fail(ex); }
                   }) : null,
                   r.status === 'freigegeben' ? act('Zurückziehen', async () => {

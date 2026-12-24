@@ -32,7 +32,7 @@ function nextSn(db, now = new Date()) {
 export function listReleases(db, where = '', params = []) {
   return db
     .prepare(
-      `SELECT r.id, r.sn, r.customer_id, c.name AS customer_name, r.from_date, r.to_date, r.status, r.invoice_no, r.lexoffice_id,
+      `SELECT r.id, r.sn, r.customer_id, c.name AS customer_name, r.from_date, r.to_date, r.status, r.invoice_no, r.prev_invoice_nos, r.lexoffice_id,
               r.created_at, r.draft_at, r.invoiced_at
        FROM report_releases r JOIN customers c ON c.id = r.customer_id ${where} ORDER BY r.id DESC`,
     )
@@ -75,13 +75,15 @@ export async function markInvoiced(db, r, rawNo, extra = {}) {
   if (!/^[\p{L}\p{N}][\p{L}\p{N} ._/-]{1,39}$/u.test(invoiceNo)) return { error: 'Rechnungsnummer ungültig (Buchstaben, Zahlen, Bindestrich)', code: 400 };
   const used = db.prepare('SELECT sn FROM report_releases WHERE invoice_no = ? COLLATE NOCASE AND id <> ?').get(invoiceNo, r.id);
   if (used) return { error: `Die Rechnungsnummer ${invoiceNo} gehört schon zum Zettel ${used.sn}.`, code: 409 };
+  // Wird die Nummer später geändert, merkt sich Spur die alte (zur Nachvollziehbarkeit).
+  const prev = r.invoice_no && r.invoice_no !== invoiceNo ? [r.prev_invoice_nos, r.invoice_no].filter(Boolean).join(', ') : r.prev_invoice_nos ?? null;
   const model = JSON.parse(r.model);
   model.sn = r.sn;
   model.invoiceNo = invoiceNo;
   const pdf = await renderReportPdf(model);
   inTransaction(db, () => {
-    db.prepare("UPDATE report_releases SET invoice_no = ?, model = ?, pdf = ?, status = 'abgerechnet', invoiced_at = ?, lexoffice_id = COALESCE(?, lexoffice_id), draft_at = COALESCE(draft_at, ?) WHERE id = ?")
-      .run(invoiceNo, JSON.stringify(model), pdf, Date.now(), extra.lexofficeId ?? null, Date.now(), r.id);
+    db.prepare("UPDATE report_releases SET invoice_no = ?, prev_invoice_nos = ?, model = ?, pdf = ?, status = 'abgerechnet', invoiced_at = ?, lexoffice_id = COALESCE(?, lexoffice_id), draft_at = COALESCE(draft_at, ?) WHERE id = ?")
+      .run(invoiceNo, prev, JSON.stringify(model), pdf, Date.now(), extra.lexofficeId ?? null, Date.now(), r.id);
     if (r.mark_id) db.prepare('UPDATE billing_marks SET invoice_no = ? WHERE id = ?').run(invoiceNo, r.mark_id);
   });
   return { invoiceNo };

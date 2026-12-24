@@ -268,6 +268,8 @@ export function openDb(path = ':memory:') {
     invoiced_at INTEGER
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS report_releases_customer ON report_releases (customer_id, from_date)');
+  // Frühere Rechnungsnummern, wenn die Nummer nachträglich geändert wurde (z. B. Rechnung korrigiert).
+  if (!hasColumn('report_releases', 'prev_invoice_nos')) db.exec('ALTER TABLE report_releases ADD COLUMN prev_invoice_nos TEXT');
   if (!hasColumn('sheets', 'updated_at')) db.exec('ALTER TABLE sheets ADD COLUMN updated_at INTEGER');
   // Schritt 3: Chef ändert, teilt und löscht Abschnitte. Gelöscht wird nur ausgeblendet (deleted_at).
   // chef_edited = 1: Das Handy darf den Abschnitt (oder Tag) nicht mehr überschreiben – die Änderung des Chefs gewinnt.
