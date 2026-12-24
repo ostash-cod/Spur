@@ -38,3 +38,20 @@ class CommandsTest {
         assertNull(Commands.projectSwitch("Wechsel zu Unsinn", p))
     }
 }
+
+class CommandsAuswahlTest {
+    @Test fun denZweiten() {
+        assertEquals(1, Commands.pickIndex("den zweiten", 3))
+        assertEquals(0, Commands.pickIndex("Nummer eins", 3))
+        assertEquals(2, Commands.pickIndex("die dritte bitte", 3))
+        assertEquals(1, Commands.pickIndex("2", 2))
+        assertEquals(2, Commands.pickIndex("den letzten", 3))
+    }
+
+    @Test fun auswahlAusserhalbOderKeineAuswahl() {
+        assertNull(Commands.pickIndex("den dritten", 2))
+        assertNull(Commands.pickIndex("Gut", 3))
+        assertNull(Commands.pickIndex("den zweiten", 1))
+        assertNull(Commands.pickIndex("ich glaube der zweite war es nicht so wirklich", 3))
+    }
+}

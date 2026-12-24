@@ -295,6 +295,8 @@ export function openDb(path = ':memory:') {
     revoked_at INTEGER
   )`);
   if (!hasColumn('agent_keys', 'can_mark')) db.exec('ALTER TABLE agent_keys ADD COLUMN can_mark INTEGER NOT NULL DEFAULT 0');
+  // Recht „Briefkasten“: Aufträge von Lotse abholen und Ergebnisse zurücklegen (mehr nicht).
+  if (!hasColumn('agent_keys', 'can_briefkasten')) db.exec('ALTER TABLE agent_keys ADD COLUMN can_briefkasten INTEGER NOT NULL DEFAULT 0');
   db.exec(`CREATE TABLE IF NOT EXISTS gps_consents (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),

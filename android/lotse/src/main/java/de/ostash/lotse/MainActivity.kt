@@ -51,6 +51,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -137,6 +141,13 @@ fun MainScreen(vm: LotseViewModel, onSettings: () -> Unit) {
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     val listState = rememberLazyListState()
+    // Briefkasten: alle 30 Sekunden nachsehen, solange die App sichtbar ist.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) { vm.checkBriefkasten(); delay(30_000) }
+        }
+    }
     LaunchedEffect(vm.messages.size, vm.partial, vm.pending) {
         val n = vm.messages.size + (if (vm.partial.isNotBlank()) 1 else 0) + (if (vm.pending != null) 1 else 0)
         if (n > 0) listState.scrollToItem(n - 1)
@@ -169,7 +180,7 @@ fun MainScreen(vm: LotseViewModel, onSettings: () -> Unit) {
             if (vm.messages.isEmpty() && vm.partial.isBlank()) {
                 item {
                     Text(
-                        "Tippe auf den gelben Knopf und sprich. Zum Beispiel: „Was ist offen?“ oder „WhatsApp an Herrn Bauer, wir sind in zwei Stunden da.“",
+                        "Tippe auf den gelben Knopf und sprich. Zum Beispiel: „Was ist offen?“, „Ruf Herrn Bauer an“ oder „WhatsApp an Herrn Bauer, wir sind in zwei Stunden da.“",
                         fontSize = 20.sp, color = Anthrazit.copy(alpha = 0.7f), modifier = Modifier.padding(top = 24.dp),
                     )
                 }
@@ -260,28 +271,56 @@ fun Bubble(m: Msg, faded: Boolean = false) {
 
 @Composable
 fun PendingCard(p: Pending, onAskContacts: () -> Unit, onOpen: (Contacts.Match?) -> Unit, onNo: () -> Unit) {
+    val title = when (p.kind) {
+        "mail" -> "E-Mail an ${p.kontakt}"
+        "anruf" -> "Anruf bei ${p.kontakt}"
+        "agent" -> "Auftrag an ${agentName(p.kontakt)}"
+        else -> "WhatsApp an ${p.kontakt}"
+    }
+    val goLabel = when (p.kind) {
+        "mail" -> "Gut – Mail öffnen"
+        "anruf" -> "Telefon öffnen"
+        "agent" -> "Gut – Auftrag ablegen"
+        else -> "Gut – WhatsApp öffnen"
+    }
+    val noLabel = if (p.kind == "anruf") "Nein, nicht anrufen" else if (p.kind == "agent") "Nein, nicht ablegen" else "Nein, nicht senden"
+    val gelb = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit)
     Card(colors = CardDefaults.cardColors(containerColor = Karte), border = BorderStroke(2.dp, Gelb), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("WhatsApp an ${p.kontakt}", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Text(p.text, fontSize = 20.sp)
+            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            if (p.betreff.isNotBlank()) Text(p.betreff, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            if (p.text.isNotBlank()) Text(p.text, fontSize = 20.sp)
             when {
-                p.needContacts -> Button(onClick = onAskContacts, colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit)) { Text("Kontakte erlauben", fontSize = 18.sp) }
-                p.matches.isEmpty() -> Text("Ich finde „${p.kontakt}“ nicht in deinen Kontakten.", fontSize = 18.sp, color = Color(0xFFB3261E))
-                p.matches.size == 1 -> Button(onClick = { onOpen(null) }, colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit), modifier = Modifier.fillMaxWidth()) {
-                    Text("Gut – WhatsApp öffnen (${p.matches[0].name})", fontSize = 18.sp)
+                p.kind == "agent" -> Button(onClick = { onOpen(null) }, colors = gelb, modifier = Modifier.fillMaxWidth()) { Text(goLabel, fontSize = 18.sp) }
+                p.needContacts -> Button(onClick = onAskContacts, colors = gelb) { Text("Kontakte erlauben", fontSize = 18.sp) }
+                p.matches.isEmpty() -> Text(
+                    if (p.kind == "mail") "Ich finde keine E-Mail-Adresse für „${p.kontakt}“ in deinen Kontakten." else "Ich finde „${p.kontakt}“ nicht in deinen Kontakten.",
+                    fontSize = 18.sp, color = Color(0xFFB3261E),
+                )
+                p.matches.size == 1 -> Button(onClick = { onOpen(null) }, colors = gelb, modifier = Modifier.fillMaxWidth()) {
+                    Text("$goLabel (${p.matches[0].name})", fontSize = 18.sp)
                 }
                 else -> {
-                    Text("Welcher Kontakt?", fontSize = 18.sp)
-                    for (m in p.matches) {
-                        Button(onClick = { onOpen(m) }, colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit), modifier = Modifier.fillMaxWidth()) {
-                            Text("${m.name} · ${m.number}", fontSize = 17.sp)
+                    Text("Welcher Kontakt? Sag „den zweiten“ oder tippe.", fontSize = 18.sp)
+                    p.matches.forEachIndexed { i, m ->
+                        Button(onClick = { onOpen(m) }, colors = gelb, modifier = Modifier.fillMaxWidth()) {
+                            Text("${i + 1}. ${m.name} · ${m.value}", fontSize = 17.sp)
                         }
                     }
                 }
             }
-            OutlinedButton(onClick = onNo, modifier = Modifier.fillMaxWidth()) { Text("Nein, nicht senden", fontSize = 17.sp, color = Anthrazit) }
+            OutlinedButton(onClick = onNo, modifier = Modifier.fillMaxWidth()) { Text(noLabel, fontSize = 17.sp, color = Anthrazit) }
         }
     }
+}
+
+private fun agentName(key: String) = when (key) {
+    "beleg" -> "Belegagent"
+    "akquise" -> "Akquiseagent"
+    "bau" -> "Bauagent"
+    "info" -> "Infoagent"
+    "hammer" -> "Hammer-Agent"
+    else -> key
 }
 
 @Composable
@@ -345,6 +384,13 @@ fun SettingsScreen(vm: LotseViewModel, firstTime: Boolean, onClose: () -> Unit) 
                 Text("Lotse sagt dir bessere Formulierungen", fontSize = 15.sp, color = Anthrazit.copy(alpha = 0.7f))
             }
             Switch(vm.practice, { vm.changePractice(it) })
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Stimme", fontSize = 20.sp)
+                Text(vm.voiceLabel, fontSize = 15.sp, color = Anthrazit.copy(alpha = 0.7f))
+            }
+            OutlinedButton(onClick = { vm.nextVoice() }) { Text("Nächste anhören", fontSize = 16.sp, color = Anthrazit) }
         }
         vm.info?.let { Text(it, fontSize = 17.sp, color = Anthrazit) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

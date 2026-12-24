@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { hashToken } from './auth.js';
 import { mondayOfDate } from './weeksheets.js';
 import { listReleases, releaseDetail, markInvoiced } from './releases.js';
+import { initBriefkasten, offeneFuer, claim, finish, empfaengerKey } from './briefkasten.js';
 
 // Zugang für Agenten (Claude Code in der Werkstatt): NUR LESEN, getrennt vom Login des Chefs.
 // Der Schlüssel sieht nur, was der Chef als abgegebenen Zettel bekommt: Zeiten, Pausen, Kilometer, Beschreibungen,
@@ -21,18 +22,20 @@ const fmtLocal = (ms) => {
 const hours = (ms) => Math.round((ms / 3600000) * 100) / 100;
 
 export function registerAgentRoutes(app, { db, requireAdmin }) {
+  initBriefkasten(db);
   // --- Verwaltung der Schlüssel (nur der Chef, mit seinem Login) ---
   app.post('/api/agent-keys', { preHandler: requireAdmin }, async (req, reply) => {
     const label = typeof req.body?.label === 'string' ? req.body.label.trim().slice(0, 60) : '';
     if (!label) return reply.code(400).send({ error: 'Name für den Schlüssel fehlt' });
     const key = `spur_ag_${randomBytes(32).toString('hex')}`;
     const canMark = req.body?.can_mark === true ? 1 : 0; // darf nur „Entwurf angelegt“ melden, sonst nichts schreiben
-    const info = db.prepare('INSERT INTO agent_keys (label, key_hash, created_at, can_mark) VALUES (?, ?, ?, ?)').run(label, hashToken(key), Date.now(), canMark);
-    return { id: Number(info.lastInsertRowid), label, can_mark: !!canMark, key }; // der Schlüssel wird nur dieses eine Mal gezeigt
+    const canBrief = req.body?.can_briefkasten === true ? 1 : 0; // darf Aufträge aus dem Briefkasten holen und Ergebnisse zurücklegen
+    const info = db.prepare('INSERT INTO agent_keys (label, key_hash, created_at, can_mark, can_briefkasten) VALUES (?, ?, ?, ?, ?)').run(label, hashToken(key), Date.now(), canMark, canBrief);
+    return { id: Number(info.lastInsertRowid), label, can_mark: !!canMark, can_briefkasten: !!canBrief, key }; // der Schlüssel wird nur dieses eine Mal gezeigt
   });
 
   app.get('/api/agent-keys', { preHandler: requireAdmin }, async () =>
-    db.prepare('SELECT id, label, created_at, last_used_at, revoked_at, can_mark FROM agent_keys ORDER BY id DESC').all(),
+    db.prepare('SELECT id, label, created_at, last_used_at, revoked_at, can_mark, can_briefkasten FROM agent_keys ORDER BY id DESC').all(),
   );
 
   app.delete('/api/agent-keys/:id', { preHandler: requireAdmin }, async (req, reply) => {
@@ -45,11 +48,35 @@ export function registerAgentRoutes(app, { db, requireAdmin }) {
   async function requireAgent(req, reply) {
     const header = req.headers.authorization ?? '';
     const key = header.startsWith('Bearer spur_ag_') ? header.slice(7) : '';
-    const row = key ? db.prepare('SELECT id, can_mark FROM agent_keys WHERE key_hash = ? AND revoked_at IS NULL').get(hashToken(key)) : undefined;
+    const row = key ? db.prepare('SELECT id, can_mark, can_briefkasten FROM agent_keys WHERE key_hash = ? AND revoked_at IS NULL').get(hashToken(key)) : undefined;
     if (!row) return reply.code(401).send({ error: 'Schlüssel ungültig oder gesperrt' });
     db.prepare('UPDATE agent_keys SET last_used_at = ? WHERE id = ?').run(Date.now(), row.id);
     req.agentCanMark = !!row.can_mark;
+    req.agentCanBriefkasten = !!row.can_briefkasten;
   }
+
+  // --- Briefkasten: Aufträge von Lotse abholen und Ergebnisse zurücklegen (nur mit dem Recht „Briefkasten“) ---
+  const needBriefkasten = (req, reply) => (req.agentCanBriefkasten ? null : reply.code(403).send({ error: 'Dieser Schlüssel hat nicht das Recht „Briefkasten“' }));
+  // Offene Aufträge. Optional ?empfaenger=beleg (beleg, akquise, bau, info, hammer).
+  app.get('/api/agent/briefkasten', { preHandler: requireAgent }, async (req, reply) => {
+    if (needBriefkasten(req, reply)) return;
+    const raw = req.query?.empfaenger;
+    const key = raw ? empfaengerKey(raw) : null;
+    if (raw && !key) return reply.code(400).send({ error: 'Empfänger unbekannt (beleg, akquise, bau, info, hammer)' });
+    return offeneFuer(db, key);
+  });
+  // „Ich arbeite daran.“ 409, wenn ein anderer den Auftrag schon hat.
+  app.post('/api/agent/briefkasten/:id/start', { preHandler: requireAgent }, async (req, reply) => {
+    if (needBriefkasten(req, reply)) return;
+    return claim(db, Number(req.params.id)) ? { ok: true } : reply.code(409).send({ error: 'Auftrag nicht mehr offen' });
+  });
+  // Ergebnis zurücklegen: { status: 'fertig' | 'fehler', text }
+  app.post('/api/agent/briefkasten/:id/ergebnis', { preHandler: requireAgent }, async (req, reply) => {
+    if (needBriefkasten(req, reply)) return;
+    const status = req.body?.status;
+    if (status !== 'fertig' && status !== 'fehler') return reply.code(400).send({ error: 'status muss fertig oder fehler sein' });
+    return finish(db, Number(req.params.id), status, req.body?.text) ? { ok: true } : reply.code(409).send({ error: 'Auftrag ist nicht in Arbeit (erst /start aufrufen)' });
+  });
 
   // Freigegebene Kundenzettel. status: freigegeben (Standard), entwurf, abgerechnet, all. Mit Positionen für die Rechnung.
   app.get('/api/agent/releases', { preHandler: requireAgent }, async (req, reply) => {

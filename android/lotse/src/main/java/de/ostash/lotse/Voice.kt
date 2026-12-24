@@ -75,8 +75,8 @@ class Listener(
     }
 }
 
-/** Vorlesen über Android. */
-class Speaker(ctx: Context) {
+/** Vorlesen über Android. Nimmt die beste deutsche Stimme des Handys, wenn keine andere gewählt ist. */
+class Speaker(ctx: Context, private val preferred: String = "") {
     private var ready = false
     private var tts: TextToSpeech? = null
     private var pending: Pair<String, () -> Unit>? = null
@@ -85,12 +85,30 @@ class Speaker(ctx: Context) {
         tts = TextToSpeech(ctx.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.GERMANY
-                tts?.setSpeechRate(0.95f)
+                // Etwas flotter und heller als der Standard, sonst klingt es müde.
+                tts?.setSpeechRate(1.05f)
+                tts?.setPitch(1.05f)
+                germanVoices().let { list ->
+                    (list.firstOrNull { it.name == preferred } ?: list.firstOrNull())?.let { tts?.voice = it }
+                }
                 ready = true
                 pending?.let { (t, d) -> speak(t, d) }
                 pending = null
             }
         }
+    }
+
+    /** Deutsche Stimmen, die installiert sind. Beste Qualität zuerst, deutsche vor österreichischen und schweizer. */
+    fun germanVoices(): List<android.speech.tts.Voice> =
+        (tts?.voices ?: emptySet())
+            .filter { it.locale.language == "de" && !it.features.contains("notInstalled") }
+            .sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "DE" }.thenByDescending { it.quality }.thenBy { it.name })
+
+    fun currentVoiceName(): String = tts?.voice?.name ?: ""
+
+    fun setVoice(name: String): Boolean {
+        val v = germanVoices().firstOrNull { it.name == name } ?: return false
+        return tts?.setVoice(v) == TextToSpeech.SUCCESS
     }
 
     fun speak(text: String, onDone: () -> Unit = {}) {
@@ -105,6 +123,7 @@ class Speaker(ctx: Context) {
         t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "lotse")
     }
 
+    fun isReady() = ready
     fun stop() { tts?.stop() }
     fun shutdown() { tts?.stop(); tts?.shutdown(); tts = null }
 }

@@ -19,8 +19,18 @@ import org.json.JSONObject
 
 data class Msg(val role: String, val text: String)
 
-/** Ein Vorschlag von Lotse, der auf Wladis „Gut“ wartet. */
-data class Pending(val kontakt: String, val text: String, val matches: List<Contacts.Match> = emptyList(), val needContacts: Boolean = false)
+/**
+ * Ein Vorschlag von Lotse, der auf Wladis „Gut“ wartet. [kind]: whatsapp, mail, anruf oder agent.
+ * Bei „agent“ ist [kontakt] der Agent (beleg, akquise, …) und [text] der Auftrag.
+ */
+data class Pending(
+    val kind: String,
+    val kontakt: String,
+    val text: String,
+    val betreff: String = "",
+    val matches: List<Contacts.Match> = emptyList(),
+    val needContacts: Boolean = false,
+)
 
 class LotseViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
@@ -37,6 +47,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
     var readAloud by mutableStateOf(Prefs.readAloud(app))
     var practice by mutableStateOf(Prefs.practice(app))
     var setUp by mutableStateOf(Prefs.isSetUp(app))
+    var voiceLabel by mutableStateOf("Beste deutsche Stimme des Handys")
 
     private var listener: Listener? = null
     private var speaker: Speaker? = null
@@ -79,7 +90,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun say(text: String) {
         if (!readAloud || text.isBlank()) return
-        val s = speaker ?: Speaker(ctx).also { speaker = it }
+        val s = speaker ?: Speaker(ctx, Prefs.voice(ctx)).also { speaker = it }
         s.speak(text)
     }
 
@@ -94,6 +105,8 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
 
         // Antwort auf einen offenen Vorschlag: „Gut“ oder „Nein“ versteht die App selbst.
         pending?.let { p ->
+            // Bei mehreren Treffern wählt Wladi mit der Stimme: „den zweiten“.
+            Commands.pickIndex(text, p.matches.size)?.let { i -> confirm(p, p.matches[i]); return }
             if (Commands.isYes(text)) { confirm(p); return }
             if (Commands.isNo(text)) { pending = null; reply("Okay, ich schicke nichts."); return }
         }
@@ -109,8 +122,15 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
                 val r = withContext(Dispatchers.IO) { Api.chat(ctx, history, proj, practiceMode) }
                 percent = r.percent
                 Prefs.setPercent(ctx, r.percent)
-                r.actions.firstOrNull { it.type == "whatsapp" }?.let { a -> pending = prepare(a.kontakt, a.text) }
-                reply(r.text.ifBlank { "Dazu fällt mir gerade nichts ein." })
+                var spoken = r.text.ifBlank { "Dazu fällt mir gerade nichts ein." }
+                r.actions.firstOrNull { it.type in setOf("whatsapp", "mail", "anruf", "agent_auftrag") }?.let { a ->
+                    val kind = if (a.type == "agent_auftrag") "agent" else a.type
+                    val p = if (kind == "agent") Pending("agent", a.kontakt, a.text) else prepare(kind, a.kontakt, a.text, a.betreff)
+                    pending = p
+                    spoken += followUp(p)
+                    if (kind == "anruf") openCallIfSingle(p)
+                }
+                reply(spoken)
             } catch (e: Exception) {
                 info = if (e is Api.ApiException) e.message else "Keine Verbindung zum Server."
                 // Die Frage bleibt im Gespräch; Wladi kann nochmal sprechen.
@@ -162,31 +182,74 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // --- WhatsApp ---
+    // --- WhatsApp, Anruf, E-Mail, Agenten-Auftrag ---
 
-    /** Sucht den Kontakt auf dem Handy. Ohne Berechtigung wird sie erst erfragt. */
-    fun prepare(kontakt: String, text: String): Pending {
+    /** Sucht den Kontakt auf dem Handy (Nummer oder E-Mail). Ohne Berechtigung wird sie erst erfragt. */
+    fun prepare(kind: String, kontakt: String, text: String, betreff: String = ""): Pending {
         val granted = ctx.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!granted) return Pending(kontakt, text, needContacts = true)
-        return Pending(kontakt, text, Contacts.find(ctx, kontakt))
+        if (!granted) return Pending(kind, kontakt, text, betreff, needContacts = true)
+        val found = if (kind == "mail") Contacts.findEmails(ctx, kontakt) else Contacts.find(ctx, kontakt)
+        return Pending(kind, kontakt, text, betreff, found)
+    }
+
+    /** Was Lotse nach dem Vorschlag noch sagt: Auswahl vorlesen oder melden, dass nichts gefunden wurde. */
+    private fun followUp(p: Pending): String = when {
+        p.kind == "agent" || p.needContacts -> ""
+        p.matches.isEmpty() -> if (p.kind == "mail") " Ich finde keine E-Mail-Adresse für ${p.kontakt} in deinen Kontakten." else " Ich finde ${p.kontakt} nicht in deinen Kontakten."
+        p.matches.size > 1 -> " Ich habe ${p.matches.size} gefunden: ${Contacts.spokenChoices(p.matches)}. Welchen meinst du?"
+        else -> ""
+    }
+
+    /** Anruf mit genau einem Treffer: Telefon sofort öffnen. Wählen tut Wladi selbst. */
+    private fun openCallIfSingle(p: Pending) {
+        val only = p.matches.singleOrNull() ?: return
+        openDialer(only.value)
+        pending = null
     }
 
     /** Wird nach der Erlaubnis für die Kontakte aufgerufen. */
     fun contactsGranted() {
-        pending?.let { pending = prepare(it.kontakt, it.text) }
+        val old = pending ?: return
+        val p = prepare(old.kind, old.kontakt, old.text, old.betreff)
+        pending = p
+        val more = followUp(p)
+        if (more.isNotBlank()) { messages += Msg("assistant", more.trim()); save(); say(more) }
+        if (p.kind == "anruf") openCallIfSingle(p)
     }
 
     fun changeText(newText: String) { pending = pending?.copy(text = newText) }
 
     fun confirm(p: Pending, chosen: Contacts.Match? = null) {
+        if (p.kind == "agent") { placeOrder(p); return }
         val target = chosen ?: p.matches.singleOrNull()
         if (target == null) {
-            val msg = if (p.matches.isEmpty()) "Ich finde „${p.kontakt}“ nicht in deinen Kontakten." else "Welcher Kontakt ist gemeint? Tippe auf einen Namen."
+            val msg = when {
+                p.matches.isEmpty() && p.kind == "mail" -> "Ich finde keine E-Mail-Adresse für „${p.kontakt}“ in deinen Kontakten."
+                p.matches.isEmpty() -> "Ich finde „${p.kontakt}“ nicht in deinen Kontakten."
+                else -> "Welcher Kontakt ist gemeint? Sag zum Beispiel „den zweiten“ oder tippe auf einen Namen."
+            }
             info = msg; say(msg)
             return
         }
-        openWhatsApp(target.number, p.text)
+        when (p.kind) {
+            "mail" -> openMail(target.value, p.betreff, p.text)
+            "anruf" -> openDialer(target.value)
+            else -> openWhatsApp(target.value, p.text)
+        }
         pending = null
+    }
+
+    /** Nach Wladis „Gut“: Auftrag in den Briefkasten legen. */
+    private fun placeOrder(p: Pending) {
+        pending = null
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { Api.auftragAblegen(ctx, p.kontakt, p.text) }
+                reply("Der Auftrag liegt im Briefkasten.")
+            } catch (e: Exception) {
+                info = if (e is Api.ApiException) e.message else "Keine Verbindung zum Server."
+            }
+        }
     }
 
     private fun openWhatsApp(number: String, text: String) {
@@ -197,6 +260,57 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
             if (runCatching { ctx.startActivity(intent) }.isSuccess) return
         }
         info = "WhatsApp lässt sich nicht öffnen."
+    }
+
+    /** Öffnet das Telefon mit der Nummer. ACTION_DIAL wählt nicht, den grünen Knopf drückt Wladi selbst. */
+    private fun openDialer(number: String) {
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(number.trim()))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { ctx.startActivity(intent) }.isFailure) info = "Das Telefon lässt sich nicht öffnen."
+    }
+
+    /** Öffnet das Mail-Programm mit dem Entwurf. Senden drückt Wladi dort selbst. */
+    private fun openMail(address: String, subject: String, body: String) {
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(Intent.EXTRA_EMAIL, arrayOf(address))
+            .putExtra(Intent.EXTRA_SUBJECT, subject)
+            .putExtra(Intent.EXTRA_TEXT, body)
+        if (runCatching { ctx.startActivity(intent) }.isFailure) info = "Ich finde kein Mail-Programm auf dem Handy."
+    }
+
+    // --- Briefkasten: meldet, wenn ein Agent fertig ist ---
+
+    private val announced = mutableSetOf<Int>()
+
+    /** Alle 30 Sekunden aufgerufen, solange die App offen ist. */
+    fun checkBriefkasten() {
+        if (!setUp || busy || listening) return
+        viewModelScope.launch {
+            try {
+                val fresh = withContext(Dispatchers.IO) { Api.neueErgebnisse(ctx) }.filter { it.id !in announced }
+                if (fresh.isEmpty()) return@launch
+                announced += fresh.map { it.id }
+                val names = fresh.map { "der ${it.name}" }.distinct().joinToString(" und ").replaceFirstChar { it.uppercase() }
+                val verb = if (fresh.all { it.status == "fehler" }) "meldet einen Fehler" else if (fresh.size > 1 || names.contains(" und ")) "haben Ergebnisse" else "ist fertig"
+                reply("$names $verb. Soll ich es vorlesen?")
+            } catch (_: Exception) {
+                // Kein Netz oder Server weg: still bleiben, beim nächsten Mal wieder versuchen.
+            }
+        }
+    }
+
+    // --- Stimme ---
+
+    /** Wählt die nächste deutsche Stimme und spielt eine Hörprobe. */
+    fun nextVoice() {
+        val s = speaker ?: Speaker(ctx, Prefs.voice(ctx)).also { speaker = it }
+        val list = s.germanVoices()
+        if (!s.isReady() || list.isEmpty()) { info = "Die Stimmen laden noch. Bitte gleich nochmal."; return }
+        val cur = list.indexOfFirst { it.name == s.currentVoiceName() }
+        val next = list[(cur + 1).mod(list.size)]
+        s.setVoice(next.name)
+        Prefs.setVoice(ctx, next.name)
+        voiceLabel = "Stimme ${list.indexOf(next) + 1} von ${list.size}"
+        s.speak("Hallo Wladi, so klinge ich.")
     }
 
     fun cancelPending() { pending = null }

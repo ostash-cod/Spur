@@ -11,7 +11,10 @@ object Api {
     class ApiException(val code: Int, message: String) : Exception(message)
 
     /** Ein Vorschlag von Lotse, den die App erst nach Wladis „Gut“ ausführt. */
-    data class Action(val type: String, val kontakt: String, val text: String)
+    data class Action(val type: String, val kontakt: String, val text: String, val betreff: String = "")
+
+    /** Ein Agent hat ein Ergebnis im Briefkasten abgelegt. */
+    data class AgentDone(val id: Int, val name: String, val status: String)
 
     data class Reply(val text: String, val actions: List<Action>, val percent: Int)
 
@@ -29,9 +32,23 @@ object Api {
         val list = res.optJSONArray("actions") ?: JSONArray()
         for (i in 0 until list.length()) {
             val a = list.getJSONObject(i)
-            actions += Action(a.optString("type"), a.optString("kontakt"), a.optString("text"))
+            actions += Action(a.optString("type"), a.optString("kontakt"), a.optString("text"), a.optString("betreff"))
         }
         return Reply(res.optString("reply"), actions, res.optInt("percent", 0))
+    }
+
+    /** Legt einen Auftrag in den Briefkasten. Nur nach Wladis „Gut“ aufrufen. */
+    fun auftragAblegen(ctx: Context, agent: String, auftrag: String) {
+        call(ctx, "POST", "/api/lotse/briefkasten", JSONObject().put("empfaenger", agent).put("auftrag", auftrag))
+    }
+
+    /** Neue, noch nicht vorgelesene Ergebnisse der Agenten. */
+    fun neueErgebnisse(ctx: Context): List<AgentDone> {
+        val arr = JSONObject(call(ctx, "GET", "/api/lotse/briefkasten", null)).optJSONArray("neu") ?: JSONArray()
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            AgentDone(o.optInt("id"), o.optString("name"), o.optString("status"))
+        }
     }
 
     private fun call(ctx: Context, method: String, path: String, body: JSONObject?): String {

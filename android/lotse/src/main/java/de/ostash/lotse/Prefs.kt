@@ -30,6 +30,10 @@ object Prefs {
     fun practice(c: Context): Boolean = sp(c).getBoolean("practice", false)
     fun setPractice(c: Context, on: Boolean) { sp(c).edit().putBoolean("practice", on).apply() }
 
+    /** Name der gewählten Vorlese-Stimme (leer = beste deutsche Stimme des Handys). */
+    fun voice(c: Context): String = sp(c).getString("voice", "") ?: ""
+    fun setVoice(c: Context, name: String) { sp(c).edit().putString("voice", name).apply() }
+
     fun chatJson(c: Context): String = sp(c).getString("chat", "[]") ?: "[]"
     fun setChatJson(c: Context, json: String) { sp(c).edit().putString("chat", json).apply() }
     fun percent(c: Context): Int = sp(c).getInt("percent", 0)

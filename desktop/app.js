@@ -3547,7 +3547,7 @@ async function einstellungen(main) {
           : h('table', { style: 'margin:6px 0 10px' },
               h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Erstellt'), h('th', {}, 'Zuletzt benutzt'), h('th', {}, 'Status'), h('th', {}, ''))),
               h('tbody', {}, ...keys.map((k) => h('tr', {},
-                h('td', {}, k.label, k.can_mark ? ' (darf Entwurf melden)' : ''),
+                h('td', {}, k.label, k.can_mark ? ' (darf Entwurf melden)' : '', k.can_briefkasten ? ' (Briefkasten)' : ''),
                 h('td', {}, fmtAgentDate(k.created_at)),
                 h('td', {}, fmtAgentDate(k.last_used_at)),
                 h('td', {}, k.revoked_at ? `gesperrt am ${fmtAgentDate(k.revoked_at)}` : 'aktiv'),
@@ -3569,8 +3569,10 @@ async function einstellungen(main) {
       if (!label) return;
       // Nur wenn der Agent „Entwurf angelegt“ melden soll. Mehr kann auch dieser Schlüssel nicht schreiben.
       const canMark = confirm('Soll dieser Schlüssel zusätzlich „Entwurf angelegt“ melden dürfen?\n\nOK = ja (damit der Agent keinen Zettel doppelt abrechnet).\nAbbrechen = nein, nur lesen.');
+      // Nur wenn der Schlüssel Aufträge von Lotse abholen und Ergebnisse zurücklegen soll (Briefkasten).
+      const canBrief = confirm('Soll dieser Schlüssel den Briefkasten benutzen dürfen?\n\nOK = ja (Aufträge von Lotse abholen, Ergebnisse zurücklegen).\nAbbrechen = nein.');
       try {
-        const made = await api('/agent-keys', { method: 'POST', body: { label, can_mark: canMark } });
+        const made = await api('/agent-keys', { method: 'POST', body: { label, can_mark: canMark, can_briefkasten: canBrief } });
         const d = openDialog(
           h('h2', {}, 'Dein Schlüssel'),
           h('p', { class: 'hint' }, 'Kopiere ihn jetzt. Danach ist er nicht mehr zu sehen. Am PC: Systemsteuerung, Umgebungsvariablen, neue Benutzervariable SPUR_KEY.'),

@@ -36,4 +36,25 @@ object Commands {
         }
         return null
     }
+
+    private val ORDINALS = mapOf(
+        "erste" to 0, "ersten" to 0, "erster" to 0, "eins" to 0, "1" to 0,
+        "zweite" to 1, "zweiten" to 1, "zweiter" to 1, "zwei" to 1, "zwo" to 1, "2" to 1,
+        "dritte" to 2, "dritten" to 2, "dritter" to 2, "drei" to 2, "3" to 2,
+        "vierte" to 3, "vierten" to 3, "vierter" to 3, "vier" to 3, "4" to 3,
+        "fünfte" to 4, "fünften" to 4, "fünfter" to 4, "fünf" to 4, "5" to 4,
+        "letzte" to -1, "letzten" to -1, "letzter" to -1,
+    )
+
+    /** „Den zweiten“, „Nummer drei“, „die letzte“ → Platz in der Liste (ab 0) oder null. */
+    fun pickIndex(t: String, size: Int): Int? {
+        val w = words(t)
+        if (w.isEmpty() || w.size > 5 || size < 2) return null
+        for (word in w) {
+            val i = ORDINALS[word] ?: continue
+            val idx = if (i < 0) size - 1 else i
+            return idx.takeIf { it in 0 until size }
+        }
+        return null
+    }
 }

@@ -3,9 +3,10 @@ package de.ostash.lotse
 import android.content.Context
 import android.provider.ContactsContract
 
-/** Kontakte suchen und WhatsApp-Links bauen. Lotse liest die Kontakte nur auf Wladis Handy, nichts geht an den Server. */
+/** Kontakte suchen (Telefonnummer oder E-Mail-Adresse) und Links bauen. Lotse liest die Kontakte nur auf Wladis Handy, nichts geht an den Server. */
 object Contacts {
-    data class Match(val name: String, val number: String)
+    /** [value] ist je nach Suche die Telefonnummer oder die E-Mail-Adresse. */
+    data class Match(val name: String, val value: String)
 
     private val TITLES = setOf("herr", "herrn", "frau", "dr", "dr.", "prof", "prof.", "familie", "fam")
 
@@ -27,6 +28,42 @@ object Contacts {
             if (found.isNotEmpty()) return found
         }
         return emptyList()
+    }
+
+    /** Wie [find], aber mit E-Mail-Adressen. Eine Adresse gibt es nur, wenn sie im Kontakt steht. */
+    fun findEmails(ctx: Context, spoken: String): List<Match> {
+        for (q in queries(spoken)) {
+            val found = lookupEmails(ctx, q)
+            if (found.isNotEmpty()) return found
+        }
+        return emptyList()
+    }
+
+    private fun lookupEmails(ctx: Context, part: String): List<Match> {
+        val res = mutableListOf<Match>()
+        val cols = arrayOf(ContactsContract.CommonDataKinds.Email.DISPLAY_NAME, ContactsContract.CommonDataKinds.Email.ADDRESS)
+        ctx.contentResolver.query(
+            ContactsContract.CommonDataKinds.Email.CONTENT_URI, cols,
+            "${ContactsContract.CommonDataKinds.Email.DISPLAY_NAME} LIKE ?", arrayOf("%$part%"), null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val addr = (c.getString(1) ?: "").trim()
+                if (looksLikeEmail(addr)) res += Match(c.getString(0) ?: "", addr)
+            }
+        }
+        return res.sortedBy { it.name.lowercase() }.distinctBy { it.value.lowercase() }.take(5)
+    }
+
+    fun looksLikeEmail(s: String): Boolean = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(s)
+
+    /** Zum Vorlesen: „eins Herr Bauer, zwei Bauer Architekten“. Gleiche Namen bekommen die Endung der Nummer oder Adresse dazu. */
+    fun spokenChoices(matches: List<Match>): String {
+        val names = matches.map { it.name }
+        return matches.mapIndexed { i, m ->
+            val dup = names.count { it.equals(m.name, ignoreCase = true) } > 1
+            val extra = if (dup) " mit Endung ${m.value.filter { it.isLetterOrDigit() }.takeLast(4)}" else ""
+            "${i + 1}, ${m.name}$extra"
+        }.joinToString(". ")
     }
 
     private fun lookup(ctx: Context, part: String): List<Match> {

@@ -24,3 +24,18 @@ class ContactsTest {
         assertEquals(emptyList<String>(), Contacts.queries("  "))
     }
 }
+
+class ContactsMailTest {
+    @Test fun mailAdressen() {
+        assertEquals(true, Contacts.looksLikeEmail("bauer@architekt.de"))
+        assertEquals(false, Contacts.looksLikeEmail("bauer@"))
+        assertEquals(false, Contacts.looksLikeEmail("kein mail"))
+    }
+
+    @Test fun vorlesenDerAuswahl() {
+        val m = listOf(Contacts.Match("Herr Bauer", "0176 111111"), Contacts.Match("Bauer Architekten", "089 222222"))
+        assertEquals("1, Herr Bauer. 2, Bauer Architekten", Contacts.spokenChoices(m))
+        val same = listOf(Contacts.Match("Bauer", "0176 111111"), Contacts.Match("bauer", "089 222222"))
+        assertEquals("1, Bauer mit Endung 1111. 2, bauer mit Endung 2222", Contacts.spokenChoices(same))
+    }
+}
