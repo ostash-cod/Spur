@@ -51,6 +51,39 @@ object Api {
         }
     }
 
+    /** Neueste Lotse-Version auf dem Server (Version, Größe). */
+    fun appVersion(ctx: Context): JSONObject = JSONObject(call(ctx, "GET", "/api/lotse/app-version", null))
+
+    /** Lädt die neue Lotse-App in [target]. [onProgress] bekommt die Prozent (0 bis 100). */
+    fun downloadApp(ctx: Context, target: java.io.File, onProgress: (Int) -> Unit = {}) {
+        val base = Prefs.serverUrl(ctx)
+        if (base.isEmpty()) throw ApiException(0, "Serveradresse fehlt")
+        val conn = URL(base + "/api/lotse/app.apk").openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 60_000
+            conn.setRequestProperty("Authorization", "Bearer ${Prefs.key(ctx)}")
+            if (conn.responseCode !in 200..299) throw ApiException(conn.responseCode, "Fehler ${conn.responseCode} beim Herunterladen")
+            val total = conn.contentLengthLong
+            target.parentFile?.mkdirs()
+            conn.inputStream.use { input ->
+                target.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var done = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        if (total > 0) onProgress((done * 100 / total).toInt())
+                    }
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun call(ctx: Context, method: String, path: String, body: JSONObject?): String {
         val base = Prefs.serverUrl(ctx)
         if (base.isEmpty()) throw ApiException(0, "Serveradresse fehlt")

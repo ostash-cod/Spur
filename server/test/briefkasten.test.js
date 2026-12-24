@@ -128,3 +128,30 @@ test('Lotse-System: kurze Antworten sind fest eingebaut', async () => {
   assert.ok(seen.max_tokens <= 800);
   assert.deepEqual(seen.tools.map((t) => t.name).sort(), ['anrufen', 'auftrag_an_agent', 'baustellen', 'briefkasten_lesen', 'mail_vorbereiten', 'offene_stunden', 'whatsapp_vorbereiten']);
 });
+
+test('Lotse-App-Update: nur mit Lotse-Schlüssel, 404 ohne Datei, mit Datei Version und Download', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'lotse-apk-'));
+  const db = openDb(':memory:');
+  const a = createUser(db, { name: 'Chef', role: 'admin' });
+  const app = await buildApp({ db, apkDir: dir });
+  const at = (await app.inject({ method: 'POST', url: '/api/login', payload: { code: a.code } })).json().token;
+  const call = (m, u, t) => app.inject({ method: m, url: u, headers: { authorization: `Bearer ${t}` } });
+  const lotse = (await app.inject({ method: 'POST', url: '/api/lotse/keys', headers: { authorization: `Bearer ${at}` }, payload: { label: 'Handy' } })).json().key;
+
+  assert.equal((await app.inject({ method: 'GET', url: '/api/lotse/app-version' })).statusCode, 401);
+  assert.equal((await call('GET', '/api/lotse/app-version', at)).statusCode, 401, 'Chef-Login ist kein Lotse-Schlüssel');
+  assert.equal((await call('GET', '/api/lotse/app-version', lotse)).statusCode, 404, 'noch keine Datei');
+
+  writeFileSync(join(dir, 'lotse-version.json'), JSON.stringify({ versionCode: 3, versionName: '0.3.0' }));
+  writeFileSync(join(dir, 'lotse.apk'), Buffer.from('APKDATA'));
+  const v = (await call('GET', '/api/lotse/app-version', lotse)).json();
+  assert.deepEqual(v, { versionCode: 3, versionName: '0.3.0', size: 7 });
+  const dl = await call('GET', '/api/lotse/app.apk', lotse);
+  assert.equal(dl.statusCode, 200);
+  assert.equal(dl.headers['content-type'], 'application/vnd.android.package-archive');
+  assert.equal(dl.rawPayload.toString(), 'APKDATA');
+  assert.equal((await app.inject({ method: 'GET', url: '/api/lotse/app.apk' })).statusCode, 401);
+});

@@ -84,6 +84,11 @@ private val Karte = Color(0xFFFFFFFF)
 class MainActivity : ComponentActivity() {
     private val vm: LotseViewModel by viewModels()
 
+    override fun onStart() {
+        super.onStart()
+        vm.onAppVisible()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -99,7 +104,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        vm.cancelListening()
+        vm.appVisible = false
+        // Im Gesprächsmodus bleibt Lotse auch bei gesperrtem Bildschirm am Zuhören.
+        if (!vm.conversation) vm.cancelListening()
         super.onStop()
     }
 }
@@ -135,6 +142,13 @@ fun MainScreen(vm: LotseViewModel, onSettings: () -> Unit) {
     var typed by remember { mutableStateOf("") }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.startListening() else vm.info = "Ohne Mikrofon kann ich dich nicht hören."
+    }
+    // Gesprächsmodus: erst Mikrofon, dann (ab Android 13) die Meldung „Lotse hört zu“ erlauben, dann loslegen.
+    val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> vm.startConversation() }
+    val micForConversation = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok) vm.info = "Ohne Mikrofon kann ich dich nicht hören."
+        else if (android.os.Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else vm.startConversation()
     }
     val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.contactsGranted() else vm.info = "Ohne Kontakte finde ich die Nummer nicht."
@@ -239,10 +253,28 @@ fun MainScreen(vm: LotseViewModel, onSettings: () -> Unit) {
                     },
                 contentAlignment = Alignment.Center,
             ) { Text(label, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = if (vm.listening) Color.White else Anthrazit) }
-            if (vm.listening) {
+            if (vm.listening && !vm.conversation) {
                 TextButton(onClick = { vm.cancelListening() }, modifier = Modifier.align(Alignment.CenterEnd)) { Text("Abbrechen", fontSize = 16.sp, color = Anthrazit) }
             }
+            // Gesprächsmodus: einmal antippen, dann Bildschirm sperren und weiterreden
+            if (vm.conversation) {
+                Button(
+                    onClick = { vm.stopConversation() }, modifier = Modifier.align(Alignment.CenterStart),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD93025), contentColor = Color.White),
+                ) { Text("Gespräch\nbeenden", fontSize = 15.sp) }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        val granted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        if (!granted) micForConversation.launch(Manifest.permission.RECORD_AUDIO)
+                        else if (android.os.Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        else vm.startConversation()
+                    },
+                    enabled = !vm.busy, modifier = Modifier.align(Alignment.CenterStart),
+                ) { Text("Gespräch", fontSize = 16.sp, color = Anthrazit) }
+            }
         }
+        if (vm.conversation) Text("Gespräch läuft: Lotse hört nach jeder Antwort zu. Sag „Tschüss“ zum Beenden.", fontSize = 15.sp, color = Anthrazit.copy(alpha = 0.7f))
     }
 
     if (askNew) {
@@ -384,6 +416,18 @@ fun SettingsScreen(vm: LotseViewModel, firstTime: Boolean, onClose: () -> Unit) 
                 Text("Lotse sagt dir bessere Formulierungen", fontSize = 15.sp, color = Anthrazit.copy(alpha = 0.7f))
             }
             Switch(vm.practice, { vm.changePractice(it) })
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Version ${Updater.installedName(context)}", fontSize = 20.sp)
+                vm.updateText?.let { Text(it, fontSize = 15.sp, color = Anthrazit.copy(alpha = 0.7f)) }
+                if (vm.updateProgress >= 0) Text("Lade … ${vm.updateProgress} %", fontSize = 15.sp)
+            }
+            if (vm.updateInfo != null) {
+                Button(onClick = { vm.installUpdate() }, colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit)) { Text("Laden und installieren", fontSize = 15.sp) }
+            } else {
+                OutlinedButton(onClick = { vm.checkUpdate() }) { Text("Aktualisieren", fontSize = 16.sp, color = Anthrazit) }
+            }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

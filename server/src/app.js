@@ -679,7 +679,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
   registerKmSheetRoutes(app, { db, requireAdmin });
   registerExtraRoutes(app, { db, requireAdmin, photoDir: PHOTO_DIR, fetchImpl });
   registerAgentRoutes(app, { db, requireAdmin });
-  registerLotseRoutes(app, { db, requireAdmin, fetchImpl });
+  registerLotseRoutes(app, { db, requireAdmin, fetchImpl, apkDir: APK_DIR });
   registerBillingRoutes(app, { db, requireAdmin });
   registerPayrollRoutes(app, { db, requireAdmin });
   registerReceiptRoutes(app, { db, requireUser, requireAdmin, photoDir: PHOTO_DIR });

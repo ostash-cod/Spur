@@ -3,6 +3,9 @@ package de.ostash.lotse
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,6 +52,19 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
     var setUp by mutableStateOf(Prefs.isSetUp(app))
     var voiceLabel by mutableStateOf("Beste deutsche Stimme des Handys")
 
+    // Gesprächsmodus: Lotse hört nach jeder Antwort von selbst wieder zu, auch bei gesperrtem Bildschirm.
+    var conversation by mutableStateOf(false)
+    var appVisible = true
+    private var silentRounds = 0
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var deferred: Intent? = null
+    private val main = Handler(Looper.getMainLooper())
+
+    // Aktualisieren
+    var updateText by mutableStateOf<String?>(null)
+    var updateInfo by mutableStateOf<UpdateInfo?>(null)
+    var updateProgress by mutableIntStateOf(-1)
+
     private var listener: Listener? = null
     private var speaker: Speaker? = null
 
@@ -70,7 +86,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
             ctx,
             onPartial = { partial = it },
             onFinal = { text -> partial = ""; send(text) },
-            onError = { msg -> partial = ""; if (msg.isNotBlank()) info = msg },
+            onError = { msg -> partial = ""; if (conversation) handleSilence(msg) else if (msg.isNotBlank()) info = msg },
             onLevel = { level = it },
             onEnd = { listening = false; level = 0f },
         ).also { listener = it }
@@ -88,10 +104,67 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopSpeaking() { speaker?.stop() }
 
-    private fun say(text: String) {
-        if (!readAloud || text.isBlank()) return
+    /** Liest vor. [then] läuft danach auf dem Hauptthread (auch wenn nichts vorgelesen wird). */
+    private fun say(text: String, then: () -> Unit = {}) {
+        if (!readAloud || text.isBlank()) { then(); return }
         val s = speaker ?: Speaker(ctx, Prefs.voice(ctx)).also { speaker = it }
-        s.speak(text)
+        s.speak(text) { main.post(then) }
+    }
+
+    // --- Gesprächsmodus ---
+
+    /** Nach einer Antwort wieder zuhören, wenn der Gesprächsmodus an ist. */
+    private fun resumeListening() {
+        if (conversation && !busy && !listening) startListening()
+    }
+
+    fun startConversation() {
+        if (conversation) return
+        conversation = true
+        silentRounds = 0
+        runCatching { ConversationService.start(ctx) }
+        val pm = ctx.getSystemService(PowerManager::class.java)
+        // Prozessor wach halten, höchstens 30 Minuten (Sicherheitsgrenze)
+        wakeLock = runCatching { pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lotse:gespraech").also { it.acquire(30 * 60 * 1000L) } }.getOrNull()
+        startListening()
+    }
+
+    fun stopConversation() {
+        if (!conversation) return
+        conversation = false
+        cancelListening()
+        runCatching { ConversationService.stop(ctx) }
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
+    }
+
+    /** Im Gesprächsmodus nichts verstanden: kurz warten und nochmal zuhören, nach drei Mal aufhören. */
+    private fun handleSilence(msg: String) {
+        if (msg.isBlank()) return // eigenes Abbrechen, kein Fehler
+        silentRounds += 1
+        if (silentRounds >= 3) {
+            stopConversation()
+            reply("Ich höre nicht mehr zu. Tippe auf Gespräch, wenn du weitermachen willst.")
+        } else {
+            main.postDelayed({ resumeListening() }, 400)
+        }
+    }
+
+    /** Öffnet eine andere App. Bei gesperrtem Bildschirm geht das nicht: dann erst nach dem Entsperren. */
+    private fun launch(intent: Intent, failMessage: String) {
+        if (!appVisible) {
+            deferred = intent
+            val m = "Entsperre das Handy, dann öffne ich es."
+            messages += Msg("assistant", m); save(); say(m) { resumeListening() }
+            return
+        }
+        if (runCatching { ctx.startActivity(intent) }.isFailure) info = failMessage
+    }
+
+    /** Die App ist wieder sichtbar (zum Beispiel nach dem Entsperren): Aufgeschobenes jetzt öffnen. */
+    fun onAppVisible() {
+        appVisible = true
+        deferred?.let { deferred = null; runCatching { ctx.startActivity(it) } }
     }
 
     // --- Gespräch ---
@@ -100,8 +173,15 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
         val text = raw.trim()
         if (text.isEmpty() || busy) return
         info = null
+        silentRounds = 0
         messages += Msg("user", text)
         save()
+        if (conversation && Commands.isGoodbye(text)) {
+            val bye = "Tschüss, Wladi."
+            messages += Msg("assistant", bye); save()
+            say(bye) { stopConversation() }
+            return
+        }
 
         // Antwort auf einen offenen Vorschlag: „Gut“ oder „Nein“ versteht die App selbst.
         pending?.let { p ->
@@ -134,6 +214,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 info = if (e is Api.ApiException) e.message else "Keine Verbindung zum Server."
                 // Die Frage bleibt im Gespräch; Wladi kann nochmal sprechen.
+                if (conversation) say(info ?: "Das hat nicht geklappt.") { resumeListening() }
             } finally {
                 busy = false
             }
@@ -143,7 +224,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
     private fun reply(text: String) {
         messages += Msg("assistant", text)
         save()
-        say(text)
+        say(text) { resumeListening() }
     }
 
     private fun save() {
@@ -254,6 +335,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun openWhatsApp(number: String, text: String) {
         val uri = Uri.parse(Contacts.whatsappLink(number, text))
+        if (!appVisible) { launch(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), "WhatsApp lässt sich nicht öffnen."); return }
         for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b", null)) {
             val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (pkg != null) intent.setPackage(pkg)
@@ -265,7 +347,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
     /** Öffnet das Telefon mit der Nummer. ACTION_DIAL wählt nicht, den grünen Knopf drückt Wladi selbst. */
     private fun openDialer(number: String) {
         val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(number.trim()))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (runCatching { ctx.startActivity(intent) }.isFailure) info = "Das Telefon lässt sich nicht öffnen."
+        launch(intent, "Das Telefon lässt sich nicht öffnen.")
     }
 
     /** Öffnet das Mail-Programm mit dem Entwurf. Senden drückt Wladi dort selbst. */
@@ -274,7 +356,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
             .putExtra(Intent.EXTRA_EMAIL, arrayOf(address))
             .putExtra(Intent.EXTRA_SUBJECT, subject)
             .putExtra(Intent.EXTRA_TEXT, body)
-        if (runCatching { ctx.startActivity(intent) }.isFailure) info = "Ich finde kein Mail-Programm auf dem Handy."
+        launch(intent, "Ich finde kein Mail-Programm auf dem Handy.")
     }
 
     // --- Briefkasten: meldet, wenn ein Agent fertig ist ---
@@ -315,7 +397,44 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelPending() { pending = null }
 
+    // --- Aktualisieren (wie bei Spur) ---
+
+    fun checkUpdate() {
+        updateText = "Suche …"; updateInfo = null; updateProgress = -1
+        viewModelScope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) { Updater.check(ctx) }
+                updateInfo = found
+                updateText = if (found == null) "Lotse ist aktuell (Version ${Updater.installedName(ctx)})."
+                else "Neue Version ${found.versionName} ist da (${(found.sizeBytes / 1_000_000.0).let { "%.1f".format(java.util.Locale.GERMANY, it) }} MB)."
+            } catch (e: Exception) {
+                updateText = if (e is Api.ApiException && e.code == 404) "Auf dem Server liegt noch keine neue Version." else if (e is Api.ApiException) e.message else "Keine Verbindung zum Server."
+            }
+        }
+    }
+
+    fun installUpdate() {
+        if (!Updater.canInstall(ctx)) {
+            updateText = "Erlaube Lotse in den Einstellungen, Apps zu installieren. Danach nochmal auf Aktualisieren tippen."
+            runCatching { Updater.openInstallPermissionSettings(ctx) }
+            return
+        }
+        updateProgress = 0
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { Updater.download(ctx) { p -> updateProgress = p } }
+                updateProgress = -1
+                updateText = "Fertig geladen. Tippe auf „Installieren“."
+                Updater.install(ctx, file)
+            } catch (e: Exception) {
+                updateProgress = -1
+                updateText = if (e is Api.ApiException) e.message else "Das Laden hat nicht geklappt."
+            }
+        }
+    }
+
     override fun onCleared() {
+        stopConversation()
         listener?.stop(); speaker?.shutdown()
         super.onCleared()
     }

@@ -57,4 +57,14 @@ object Commands {
         }
         return null
     }
+
+    private val BYE = setOf("tschüss", "tschüs", "tschau", "ciao", "bye", "beenden", "ende", "feierabend")
+
+    /** „Tschüss“, „Gespräch beenden“ … beendet den Gesprächsmodus. Nur kurze Sätze zählen. */
+    fun isGoodbye(t: String): Boolean {
+        val w = words(t)
+        if (w.isEmpty() || w.size > 4) return false
+        if (w.any { it == "nicht" || it == "kein" }) return false
+        return w.any { it in BYE } || (w.contains("auf") && w.contains("wiedersehen"))
+    }
 }

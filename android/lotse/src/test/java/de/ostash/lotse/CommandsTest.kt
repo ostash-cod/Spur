@@ -55,3 +55,19 @@ class CommandsAuswahlTest {
         assertNull(Commands.pickIndex("ich glaube der zweite war es nicht so wirklich", 3))
     }
 }
+
+class CommandsEndeTest {
+    @Test fun tschuess() {
+        assertTrue(Commands.isGoodbye("Tschüss"))
+        assertTrue(Commands.isGoodbye("Tschüss Lotse"))
+        assertTrue(Commands.isGoodbye("Gespräch beenden"))
+        assertTrue(Commands.isGoodbye("Auf Wiedersehen"))
+    }
+
+    @Test fun keinAbschied() {
+        assertFalse(Commands.isGoodbye("Schreib Herrn Bauer, dass ich nicht beende was ich begonnen habe"))
+        assertFalse(Commands.isGoodbye("Ruf Herrn Bauer an"))
+        assertFalse(Commands.isGoodbye("nicht beenden"))
+        assertFalse(Commands.isGoodbye(""))
+    }
+}

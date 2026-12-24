@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { hashToken } from './auth.js';
 import { loadCustomerSegments } from './report.js';
 import { addDays } from './weeksheets.js';
@@ -134,7 +136,7 @@ export function sitesList(db, search = '') {
     .slice(0, 60);
 }
 
-export function registerLotseRoutes(app, { db, requireAdmin, fetchImpl }) {
+export function registerLotseRoutes(app, { db, requireAdmin, fetchImpl, apkDir }) {
   initBriefkasten(db);
   db.exec('CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
   db.exec(`CREATE TABLE IF NOT EXISTS lotse_keys (
@@ -199,6 +201,26 @@ export function registerLotseRoutes(app, { db, requireAdmin, fetchImpl }) {
   }
 
   app.get('/api/lotse/ping', { preHandler: requireLotse }, async () => ({ ok: true, claude: !!getSecret('anthropic_key') }));
+
+  // App-Update für Lotse: nur mit Lotse-Schlüssel. Die Dateien lotse.apk und lotse-version.json liegen im APK-Ordner.
+  app.get('/api/lotse/app-version', { preHandler: requireLotse }, async (req, reply) => {
+    const file = apkDir ? join(apkDir, 'lotse-version.json') : '';
+    if (!file || !existsSync(file) || !existsSync(join(apkDir, 'lotse.apk'))) return reply.code(404).send({ error: 'Keine Lotse-App-Datei hinterlegt' });
+    try {
+      const v = JSON.parse(readFileSync(file, 'utf8'));
+      return { versionCode: Number(v.versionCode), versionName: String(v.versionName), size: statSync(join(apkDir, 'lotse.apk')).size };
+    } catch {
+      return reply.code(500).send({ error: 'Versionsdatei unlesbar' });
+    }
+  });
+  app.get('/api/lotse/app.apk', { preHandler: requireLotse }, async (req, reply) => {
+    const file = apkDir ? join(apkDir, 'lotse.apk') : '';
+    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Keine Lotse-App-Datei hinterlegt' });
+    reply.header('Content-Type', 'application/vnd.android.package-archive');
+    reply.header('Content-Length', statSync(file).size);
+    reply.header('Content-Disposition', 'attachment; filename="lotse.apk"');
+    return reply.send(createReadStream(file));
+  });
 
   // Nach Wladis „Gut“ in der App: Auftrag in den Briefkasten legen. Lotse selbst legt nie etwas ab.
   app.post('/api/lotse/briefkasten', { preHandler: requireLotse }, async (req, reply) => {
