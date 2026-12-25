@@ -42,6 +42,23 @@ object Api {
         call(ctx, "POST", "/api/lotse/briefkasten", JSONObject().put("empfaenger", agent).put("auftrag", auftrag))
     }
 
+    /** Eine Notiz an Wladi selbst. [erinnerung] ist Berlin-Zeit „JJJJ-MM-TTTHH:MM“ oder leer. */
+    data class Notiz(val id: Int, val text: String, val erinnerung: String)
+
+    /** Speichert eine Notiz. Nur nach Wladis „Gut“ aufrufen. */
+    fun notizSpeichern(ctx: Context, text: String, erinnerung: String): Int =
+        JSONObject(call(ctx, "POST", "/api/lotse/notizen", JSONObject().put("text", text).put("erinnerung", erinnerung.ifBlank { JSONObject.NULL }))).optInt("id")
+
+    fun notizen(ctx: Context): List<Notiz> {
+        val arr = JSONArray(call(ctx, "GET", "/api/lotse/notizen", null))
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            Notiz(o.optInt("id"), o.optString("text"), if (o.isNull("erinnerung")) "" else o.optString("erinnerung"))
+        }
+    }
+
+    fun notizErledigt(ctx: Context, id: Int) { call(ctx, "POST", "/api/lotse/notizen/$id/erledigt", JSONObject()) }
+
     /** Neue, noch nicht vorgelesene Ergebnisse der Agenten. */
     fun neueErgebnisse(ctx: Context): List<AgentDone> {
         val arr = JSONObject(call(ctx, "GET", "/api/lotse/briefkasten", null)).optJSONArray("neu") ?: JSONArray()

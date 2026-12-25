@@ -113,6 +113,25 @@ class Listener(
     }
 }
 
+/**
+ * Aussprache für das Vorlesen: Manche Handy-Stimmen sagen "Wi-ladi", wenn "Wladi" dasteht.
+ * Der Text auf dem Bildschirm bleibt, nur das Gesprochene wird so geschrieben, wie man es hört.
+ */
+fun forSpeech(text: String): String {
+    var t = text
+    for ((from, to) in PRONUNCIATION) t = Regex("\\b" + Regex.escape(from) + "\\b").replace(t, to)
+    return t
+}
+
+private val PRONUNCIATION = listOf(
+    "Wladi" to "Vladi",
+    "Wladimir" to "Vladimir",
+    "Volodymyr" to "Wolodimir",
+    "Mykhaylo" to "Michailo",
+    "Serhii" to "Sergij",
+    "Ostash" to "Ostasch",
+)
+
 /** Vorlesen über Android. Nimmt die beste deutsche Stimme des Handys, wenn keine andere gewählt ist. */
 class Speaker(ctx: Context, private val preferred: String = "") {
     private var ready = false
@@ -158,7 +177,7 @@ class Speaker(ctx: Context, private val preferred: String = "") {
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) { onDone() }
         })
-        t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "lotse")
+        t.speak(forSpeech(text), TextToSpeech.QUEUE_FLUSH, null, "lotse")
     }
 
     fun isReady() = ready

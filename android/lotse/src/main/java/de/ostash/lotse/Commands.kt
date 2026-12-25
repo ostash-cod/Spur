@@ -58,6 +58,12 @@ object Commands {
         return null
     }
 
+    /** „Stopp“ mitten in Lotses Antwort. Nur ganz kurze Sätze zählen, damit Lotse sich nicht selbst unterbricht. */
+    fun isStop(t: String): Boolean {
+        val w = words(t)
+        return w.isNotEmpty() && w.size <= 4 && w.any { it == "stopp" || it == "stop" }
+    }
+
     private val BYE = setOf("tschüss", "tschüs", "tschau", "ciao", "bye", "beenden", "ende", "feierabend")
 
     /** „Tschüss“, „Gespräch beenden“ … beendet den Gesprächsmodus. Nur kurze Sätze zählen. */

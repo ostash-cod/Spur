@@ -70,6 +70,11 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
     private var listener: Listener? = null
     private var speaker: Speaker? = null
 
+    // Stopp-Wort: Während Lotse spricht, hört ein zweites Ohr mit und bricht bei „Stopp“ sofort ab.
+    private var barge: Listener? = null
+    private var bargeOn = false
+    private var speechId = 0
+
     init {
         runCatching {
             val arr = JSONArray(Prefs.chatJson(app))
@@ -104,13 +109,45 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelListening() { listener?.stop(); listening = false; level = 0f; partial = "" }
 
-    fun stopSpeaking() { speaker?.stop() }
+    fun stopSpeaking() { stopBarge(); speechId++; speaker?.stop() }
 
     /** Liest vor. [then] läuft danach auf dem Hauptthread (auch wenn nichts vorgelesen wird). */
-    private fun say(text: String, then: () -> Unit = {}) {
+    private fun say(text: String, canInterrupt: Boolean = true, then: () -> Unit = {}) {
         if (!readAloud || text.isBlank()) { then(); return }
         val s = speaker ?: Speaker(ctx, Prefs.voice(ctx)).also { speaker = it }
-        s.speak(text) { main.post(then) }
+        val id = ++speechId
+        if (conversation && canInterrupt) startBarge()
+        s.speak(text) { main.post { if (id == speechId) { stopBarge(); then() } } }
+    }
+
+    private fun startBarge() {
+        bargeOn = true
+        val b = barge ?: Listener(
+            ctx,
+            onPartial = { checkStop(it) },
+            onFinal = { checkStop(it); restartBarge() },
+            onError = { restartBarge() },
+            onLevel = {},
+            onEnd = {},
+        ).also { barge = it }
+        if (b.available()) b.start() else bargeOn = false
+    }
+
+    private fun restartBarge() {
+        if (bargeOn) main.postDelayed({ if (bargeOn) barge?.start() }, 300)
+    }
+
+    private fun stopBarge() {
+        bargeOn = false
+        barge?.stop()
+    }
+
+    private fun checkStop(text: String) {
+        if (!bargeOn || !Commands.isStop(text)) return
+        stopBarge()
+        speechId++ // die laufende Ansage ist damit „erledigt“, ihr Ende löst nichts mehr aus
+        speaker?.stop()
+        if (conversation) main.postDelayed({ resumeListening() }, 200)
     }
 
     // --- Gesprächsmodus ---
@@ -134,6 +171,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
     fun stopConversation() {
         if (!conversation) return
         conversation = false
+        stopBarge()
         cancelListening()
         runCatching { ConversationService.stop(ctx) }
         runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
@@ -166,6 +204,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
     /** Die App ist wieder sichtbar (zum Beispiel nach dem Entsperren): Aufgeschobenes jetzt öffnen. */
     fun onAppVisible() {
         appVisible = true
+        loadNotizen()
         deferred?.let { deferred = null; runCatching { ctx.startActivity(it) } }
     }
 
@@ -181,7 +220,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
         if (conversation && Commands.isGoodbye(text)) {
             val bye = "Tschüss, Wladi."
             messages += Msg("assistant", bye); save()
-            say(bye) { stopConversation() }
+            say(bye, canInterrupt = false) { stopConversation() }
             return
         }
 
@@ -205,9 +244,9 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
                 percent = r.percent
                 Prefs.setPercent(ctx, r.percent)
                 var spoken = r.text.ifBlank { "Dazu fällt mir gerade nichts ein." }
-                r.actions.firstOrNull { it.type in setOf("whatsapp", "mail", "anruf", "agent_auftrag") }?.let { a ->
+                r.actions.firstOrNull { it.type in setOf("whatsapp", "mail", "anruf", "agent_auftrag", "notiz") }?.let { a ->
                     val kind = if (a.type == "agent_auftrag") "agent" else a.type
-                    val p = if (kind == "agent") Pending("agent", a.kontakt, a.text) else prepare(kind, a.kontakt, a.text, a.betreff)
+                    val p = if (kind == "agent" || kind == "notiz") Pending(kind, a.kontakt, a.text) else prepare(kind, a.kontakt, a.text, a.betreff)
                     pending = p
                     spoken += followUp(p)
                     if (kind == "anruf") openCallIfSingle(p)
@@ -277,7 +316,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Was Lotse nach dem Vorschlag noch sagt: Auswahl vorlesen oder melden, dass nichts gefunden wurde. */
     private fun followUp(p: Pending): String = when {
-        p.kind == "agent" || p.needContacts -> ""
+        p.kind == "agent" || p.kind == "notiz" || p.needContacts -> ""
         p.matches.isEmpty() -> if (p.kind == "mail") " Ich finde keine E-Mail-Adresse für ${p.kontakt} in deinen Kontakten." else " Ich finde ${p.kontakt} nicht in deinen Kontakten."
         p.matches.size > 1 -> " Ich habe ${p.matches.size} gefunden: ${Contacts.spokenChoices(p.matches)}. Welchen meinst du?"
         else -> ""
@@ -304,6 +343,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
 
     fun confirm(p: Pending, chosen: Contacts.Match? = null) {
         if (p.kind == "agent") { placeOrder(p); return }
+        if (p.kind == "notiz") { saveNotiz(p); return }
         val target = chosen ?: p.matches.singleOrNull()
         if (target == null) {
             val msg = when {
@@ -332,6 +372,45 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 info = if (e is Api.ApiException) e.message else "Keine Verbindung zum Server."
             }
+        }
+    }
+
+    // --- Notizen ---
+
+    val notizen = mutableStateListOf<Api.Notiz>()
+
+    /** Nach Wladis „Gut“: Notiz speichern und die Erinnerung stellen. [Pending.kontakt] ist hier die Erinnerungszeit. */
+    private fun saveNotiz(p: Pending) {
+        pending = null
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { Api.notizSpeichern(ctx, p.text, p.kontakt) }
+                loadNotizen()
+                reply(if (p.kontakt.isNotBlank()) "Gemerkt. Ich erinnere dich ${Reminders.nice(p.kontakt)}." else "Gemerkt.")
+            } catch (e: Exception) {
+                info = if (e is Api.ApiException) e.message else "Keine Verbindung zum Server."
+            }
+        }
+    }
+
+    /** Holt die offenen Notizen vom Server und stellt die Erinnerungen neu. */
+    fun loadNotizen() {
+        if (!setUp) return
+        viewModelScope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) { Api.notizen(ctx).also { Reminders.syncAll(ctx, it) } }
+                notizen.clear(); notizen.addAll(list)
+            } catch (_: Exception) {
+                // Kein Netz: die alten Erinnerungen laufen weiter.
+            }
+        }
+    }
+
+    fun notizErledigt(n: Api.Notiz) {
+        notizen.remove(n)
+        Reminders.cancel(ctx, n.id)
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { Api.notizErledigt(ctx, n.id) } } catch (_: Exception) { info = "Das Abhaken hat nicht geklappt. Bitte gleich nochmal." ; loadNotizen() }
         }
     }
 
@@ -446,7 +525,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         stopConversation()
-        listener?.stop(); speaker?.shutdown()
+        listener?.stop(); barge?.stop(); speaker?.shutdown()
         super.onCleared()
     }
 }

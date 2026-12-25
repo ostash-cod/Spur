@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -132,7 +134,57 @@ fun LotseApp(vm: LotseViewModel) {
     if (!vm.setUp || showSettings) {
         SettingsScreen(vm, firstTime = !vm.setUp, onClose = { showSettings = false })
     } else {
-        MainScreen(vm, onSettings = { showSettings = true })
+        // Zwei Seiten zum Wischen: Gespräch und Notizen. Weitere Seiten (Kalender, Whiteboard …) kommen hier dazu.
+        val pager = rememberPagerState(pageCount = { 2 })
+        val context = androidx.compose.ui.platform.LocalContext.current
+        // Meldungen für Erinnerungen erlauben (ab Android 13), sobald eine Notiz mit Erinnerung vorgeschlagen wird.
+        val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+        LaunchedEffect(vm.pending) {
+            val p = vm.pending
+            if (p?.kind == "notiz" && p.kontakt.isNotBlank() && android.os.Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        Box(Modifier.fillMaxSize()) {
+            HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+                if (page == 0) MainScreen(vm, onSettings = { showSettings = true }) else NotizenScreen(vm)
+            }
+            // Zwei Punkte oben: auf welcher Seite bin ich?
+            Row(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (i in 0 until 2) {
+                    Box(Modifier.size(7.dp).background(if (pager.currentPage == i) Anthrazit else Anthrazit.copy(alpha = 0.25f), CircleShape))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NotizenScreen(vm: LotseViewModel) {
+    Column(Modifier.fillMaxSize().background(Hintergrund).statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
+        Text("Notizen", fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp, bottom = 4.dp))
+        Text("Wisch nach rechts zurück zum Gespräch.", fontSize = 15.sp, color = Anthrazit.copy(alpha = 0.6f), modifier = Modifier.padding(bottom = 10.dp))
+        if (vm.notizen.isEmpty()) {
+            Text(
+                "Noch nichts gemerkt. Sag zum Beispiel: „Merk dir: Fliesenkleber bei Vahl bestellen“ oder „Erinner mich morgen um 7 Uhr an den Silikon.“",
+                fontSize = 20.sp, color = Anthrazit.copy(alpha = 0.7f), modifier = Modifier.padding(top = 16.dp),
+            )
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(vm.notizen.toList()) { n ->
+                Card(colors = CardDefaults.cardColors(containerColor = Karte), border = BorderStroke(1.dp, Anthrazit.copy(alpha = 0.12f)), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(n.text, fontSize = 20.sp)
+                        if (n.erinnerung.isNotBlank()) Text("Erinnerung: ${Reminders.nice(n.erinnerung)}", fontSize = 16.sp, color = Anthrazit.copy(alpha = 0.7f))
+                        Button(
+                            onClick = { vm.notizErledigt(n) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit),
+                        ) { Text("Erledigt", fontSize = 17.sp) }
+                    }
+                }
+            }
+        }
+        vm.info?.let { Text(it, color = Color(0xFFB3261E), fontSize = 17.sp, modifier = Modifier.padding(vertical = 6.dp)) }
     }
 }
 
@@ -307,15 +359,17 @@ fun PendingCard(p: Pending, onAskContacts: () -> Unit, onOpen: (Contacts.Match?)
         "mail" -> "E-Mail an ${p.kontakt}"
         "anruf" -> "Anruf bei ${p.kontakt}"
         "agent" -> "Auftrag an ${agentName(p.kontakt)}"
+        "notiz" -> if (p.kontakt.isNotBlank()) "Notiz mit Erinnerung: ${Reminders.nice(p.kontakt)}" else "Notiz für dich"
         else -> "WhatsApp an ${p.kontakt}"
     }
     val goLabel = when (p.kind) {
         "mail" -> "Gut – Mail öffnen"
         "anruf" -> "Telefon öffnen"
         "agent" -> "Gut – Auftrag ablegen"
+        "notiz" -> "Gut – Notiz speichern"
         else -> "Gut – WhatsApp öffnen"
     }
-    val noLabel = if (p.kind == "anruf") "Nein, nicht anrufen" else if (p.kind == "agent") "Nein, nicht ablegen" else "Nein, nicht senden"
+    val noLabel = if (p.kind == "anruf") "Nein, nicht anrufen" else if (p.kind == "agent") "Nein, nicht ablegen" else if (p.kind == "notiz") "Nein, nicht speichern" else "Nein, nicht senden"
     val gelb = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit)
     Card(colors = CardDefaults.cardColors(containerColor = Karte), border = BorderStroke(2.dp, Gelb), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -323,7 +377,7 @@ fun PendingCard(p: Pending, onAskContacts: () -> Unit, onOpen: (Contacts.Match?)
             if (p.betreff.isNotBlank()) Text(p.betreff, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
             if (p.text.isNotBlank()) Text(p.text, fontSize = 20.sp)
             when {
-                p.kind == "agent" -> Button(onClick = { onOpen(null) }, colors = gelb, modifier = Modifier.fillMaxWidth()) { Text(goLabel, fontSize = 18.sp) }
+                p.kind == "agent" || p.kind == "notiz" -> Button(onClick = { onOpen(null) }, colors = gelb, modifier = Modifier.fillMaxWidth()) { Text(goLabel, fontSize = 18.sp) }
                 p.needContacts -> Button(onClick = onAskContacts, colors = gelb) { Text("Kontakte erlauben", fontSize = 18.sp) }
                 p.matches.isEmpty() -> Text(
                     if (p.kind == "mail") "Ich finde keine E-Mail-Adresse für „${p.kontakt}“ in deinen Kontakten." else "Ich finde „${p.kontakt}“ nicht in deinen Kontakten.",

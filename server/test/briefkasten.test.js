@@ -126,7 +126,7 @@ test('Lotse-System: kurze Antworten sind fest eingebaut', async () => {
   await call('POST', '/api/lotse/chat', lotse, { messages: [{ role: 'user', content: 'Hallo' }] });
   assert.match(seen.system, /höchstens zwei, drei kurzen Sätzen/);
   assert.ok(seen.max_tokens <= 800);
-  assert.deepEqual(seen.tools.map((t) => t.name).sort(), ['anrufen', 'auftrag_an_agent', 'baustellen', 'briefkasten_lesen', 'kunden', 'mail_vorbereiten', 'offene_stunden', 'tage_der_mitarbeiter', 'whatsapp_vorbereiten']);
+  assert.deepEqual(seen.tools.map((t) => t.name).sort(), ['anrufen', 'auftrag_an_agent', 'baustellen', 'briefkasten_lesen', 'kunden', 'mail_vorbereiten', 'notiz_vorbereiten', 'notizen_lesen', 'offene_stunden', 'tage_der_mitarbeiter', 'whatsapp_vorbereiten']);
 });
 
 test('Lotse-App-Update: nur mit Lotse-Schlüssel, 404 ohne Datei, mit Datei Version und Download', async () => {
