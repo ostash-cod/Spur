@@ -47,6 +47,10 @@ Wladi sagt meist nur: „Lies die Zentrale. Heute will ich: …“ Dann:
 - `deploy/` – Server: `update.sh` holt alle paar Minuten `main`, startet neu, springt bei Fehler zurück.
   **Push auf `main` = live für alle.** Vorher Tests laufen lassen und Wladi fragen.
 - Lexware: Kunden haben `lexware_id`, Import der Kundenliste (neue Kunden „ruhend“).
+- Lotse (Wladis private Handy-Zentrale): `server/src/lotse.js` (Claude-Werkzeuge, Notizen `notizen.js`, Briefkasten `briefkasten.js`), `android/lotse/`.
+  Drive nur lesen: `server/src/drive.js` mit Dienstkonto `lotse-drive` (Betrachter auf Zentrale, Spur App, Baustellen, Bauwissen).
+  Der Schlüssel liegt nur in der Server-Tabelle `secrets` und wird am Desktop eingetragen, nie im Chat oder Repo.
+  Lotse-APK: unsigniert bauen, Wladi signiert am PC mit `lotse.jks` (Schlüssel und Passwort nie in die Cloud).
 - Werkstatt-Zugang: `/api/agent/*` mit widerrufbarem Schlüssel (`server/src/agent.js`).
 - Älterer Auftrag im Repo: `claude/`.
 

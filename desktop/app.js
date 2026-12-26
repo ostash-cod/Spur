@@ -3619,6 +3619,12 @@ async function einstellungen(main) {
   const lotseInput = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Anthropic-Schlüssel hier einfügen (sk-ant-…)', style: 'width:100%;font-family:monospace' });
   const lotseMsg = h('p', { class: 'hint' }, '');
   const lotseKeys = h('div', {});
+  const driveStatus = h('p', { class: 'hint' }, 'Lade …');
+  const driveInput = h('textarea', { rows: 4, autocomplete: 'off', spellcheck: false, placeholder: 'Schlüsseldatei von Google (JSON) hier einfügen. Sie beginnt mit { und enthält "type": "service_account".', style: 'width:100%;font-family:monospace' });
+  const loadDrive = async () => {
+    try { const r = await api('/lotse/drive-key'); driveStatus.textContent = r.set ? `Drive-Schlüssel ist eingetragen (Dienstkonto ${r.email}).` : 'Noch kein Drive-Schlüssel eingetragen. Ohne ihn kann Lotse nicht im Drive lesen.'; }
+    catch (ex) { driveStatus.textContent = ex.message; }
+  };
   const lotseZentrale = h('textarea', { rows: 10, style: 'width:100%', placeholder: 'Wer ist Wladi, was macht die Firma, welche Regeln gelten, welche Baustellen laufen …' });
   const loadLotse = async () => {
     try { const r = await api('/lotse/anthropic-key'); lotseStatus.textContent = r.set ? `Anthropic-Schlüssel ist eingetragen (endet auf ${r.hint}).` : 'Noch kein Anthropic-Schlüssel eingetragen. Ohne ihn kann Lotse nicht antworten.'; }
@@ -3669,6 +3675,23 @@ async function einstellungen(main) {
         loadLotse();
       } catch (ex) { alert(ex.message); }
     } }, 'Neuen Schlüssel erzeugen')),
+    h('h3', { style: 'margin-top:22px' }, 'Google Drive für Lotse (nur lesen)'),
+    h('p', { class: 'hint' }, 'Lotse liest damit in den Drive-Ordnern, die du mit dem Dienstkonto „lotse-drive“ geteilt hast (nur Betrachter). Er kann dort nichts ändern. Füge die Schlüsseldatei nur hier ein, nie im Chat. Sie wird nach dem Speichern nicht mehr angezeigt.'),
+    driveStatus, driveInput,
+    h('div', { class: 'actions', style: 'margin:10px 0 18px' },
+      h('button', { class: 'primary', onclick: async () => {
+        try { await api('/lotse/drive-key', { method: 'PUT', body: { key: driveInput.value } }); driveInput.value = ''; lotseMsg.textContent = 'Drive-Schlüssel gespeichert. Jetzt auf „Verbindung prüfen“ drücken.'; loadDrive(); }
+        catch (ex) { lotseMsg.textContent = ex.message; }
+      } }, 'Drive-Schlüssel speichern'),
+      h('button', { onclick: async () => {
+        lotseMsg.textContent = 'Prüfe …';
+        try { const r = await api('/lotse/drive-test', { method: 'POST', body: {} }); lotseMsg.textContent = r.message; }
+        catch (ex) { lotseMsg.textContent = ex.message; }
+      } }, 'Verbindung prüfen'),
+      h('button', { onclick: async () => {
+        if (!confirm('Drive-Schlüssel vom Server entfernen? Lotse kann dann nicht mehr im Drive lesen.')) return;
+        try { await api('/lotse/drive-key', { method: 'DELETE' }); lotseMsg.textContent = 'Entfernt.'; loadDrive(); } catch (ex) { lotseMsg.textContent = ex.message; }
+      } }, 'Entfernen')),
     h('h3', { style: 'margin-top:22px' }, 'Lotse-Zentrale (Wissen für Lotse)'),
     h('p', { class: 'hint' }, 'Alles, was Lotse immer wissen soll: wer du bist, was die Firma macht, Regeln, laufende Baustellen. Jeder neue Lotse liest das zuerst. Keine Passwörter oder Schlüssel hier hinein.'),
     lotseZentrale,
@@ -3679,6 +3702,7 @@ async function einstellungen(main) {
     lotseMsg,
   );
   loadLotse();
+  loadDrive();
   main.replaceChildren(h('h1', {}, 'Einstellungen'), h('p', { class: 'sub' }, 'Firma, Standorte, Pausenregel und Sätze.'), form, backupCard, mapsCard, lotseCard, agentCard, clockodoCard());
   watchPair($('firma-lat'), $('firma-lng'), sayStatus);
   watchPair($('lager-lat'), $('lager-lng'), sayStatus);
