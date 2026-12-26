@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { openDb } from '../src/db.js';
 import { createUser } from '../src/auth.js';
 import { buildApp } from '../src/app.js';
-import { cleanErinnerung } from '../src/notizen.js';
+import { cleanErinnerung, initNotizen, offeneNotizen } from '../src/notizen.js';
 
 async function setup() {
   const db = openDb(':memory:');
@@ -41,6 +41,24 @@ test('Notizen: speichern, lesen, erledigen', async () => {
   assert.equal((await call('GET', '/api/lotse/notizen', at)).statusCode, 401, 'ohne Lotse-Schlüssel kein Zugriff');
 });
 
+test('Stufe „Wichtig“ wird gespeichert', async () => {
+  const { call, lotse } = await setup();
+  await call('POST', '/api/lotse/notizen', lotse, { text: 'Angebot abgeben', erinnerung: '2026-12-28T07:00', wichtig: true });
+  await call('POST', '/api/lotse/notizen', lotse, { text: 'Silikon', erinnerung: '2026-12-29T07:00' });
+  const list = (await call('GET', '/api/lotse/notizen', lotse)).json();
+  assert.deepEqual(list.map((n) => n.wichtig), [true, false]);
+});
+
+test('Alte Datenbank ohne Spalte „wichtig“ wird nachgezogen', () => {
+  const db = openDb(':memory:');
+  db.exec('DROP TABLE IF EXISTS lotse_notizen');
+  db.exec('CREATE TABLE IF NOT EXISTS lotse_notizen (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, erinnerung TEXT, created_at INTEGER NOT NULL, done_at INTEGER)');
+  db.exec("DELETE FROM lotse_notizen; INSERT INTO lotse_notizen (text, created_at) VALUES ('alt', 1)");
+  initNotizen(db);
+  initNotizen(db);
+  assert.deepEqual(offeneNotizen(db).map((n) => [n.text, n.wichtig]), [['alt', false]]);
+});
+
 test('Lotse schlägt eine Notiz vor, speichert aber nichts selbst', async () => {
   const calls = [];
   const fetchImpl = async (url, opt) => {
@@ -60,6 +78,6 @@ test('Lotse schlägt eine Notiz vor, speichert aber nichts selbst', async () => 
   const r = await call('POST', '/api/lotse/chat', lotse, { messages: [{ role: 'user', content: 'Merk dir morgen um 7: Kleber bestellen' }] });
   assert.equal(r.statusCode, 200);
   const j = r.json();
-  assert.deepEqual(j.actions, [{ type: 'notiz', kontakt: '2026-12-26T07:00', text: 'Kleber bestellen' }]);
+  assert.deepEqual(j.actions, [{ type: 'notiz', kontakt: '2026-12-26T07:00', text: 'Kleber bestellen', wichtig: false }]);
   assert.equal((await call('GET', '/api/lotse/notizen', lotse)).json().length, 0, 'ohne Gut ist nichts gespeichert');
 });

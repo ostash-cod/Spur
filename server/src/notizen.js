@@ -11,6 +11,10 @@ export function initNotizen(db) {
     created_at INTEGER NOT NULL,
     done_at INTEGER
   )`);
+  // Stufe „Wichtig“ kam später dazu: bei alten Datenbanken die Spalte nachziehen.
+  if (!db.prepare('PRAGMA table_info(lotse_notizen)').all().some((c) => c.name === 'wichtig')) {
+    db.exec('ALTER TABLE lotse_notizen ADD COLUMN wichtig INTEGER NOT NULL DEFAULT 0');
+  }
 }
 
 /** „2026-12-26T07:00“ → gleicher Text, sonst null. Prüft auch, dass es ein echtes Datum ist. */
@@ -22,19 +26,20 @@ export function cleanErinnerung(raw) {
   return s;
 }
 
-export function addNotiz(db, text, erinnerung) {
+export function addNotiz(db, text, erinnerung, wichtig = false) {
   const t = String(text ?? '').trim().slice(0, MAX_NOTIZ);
   if (!t) return null;
-  const info = db.prepare('INSERT INTO lotse_notizen (text, erinnerung, created_at) VALUES (?, ?, ?)').run(t, cleanErinnerung(erinnerung), Date.now());
+  const info = db.prepare('INSERT INTO lotse_notizen (text, erinnerung, wichtig, created_at) VALUES (?, ?, ?, ?)')
+    .run(t, cleanErinnerung(erinnerung), wichtig === true ? 1 : 0, Date.now());
   return Number(info.lastInsertRowid);
 }
 
 /** Offene Notizen: zuerst die mit Erinnerung (nach Zeit), dann die ohne (neueste zuerst). */
 export function offeneNotizen(db) {
   return db.prepare(
-    `SELECT id, text, erinnerung, created_at FROM lotse_notizen WHERE done_at IS NULL
+    `SELECT id, text, erinnerung, wichtig, created_at FROM lotse_notizen WHERE done_at IS NULL
      ORDER BY erinnerung IS NULL, erinnerung, id DESC LIMIT 100`,
-  ).all();
+  ).all().map((r) => ({ ...r, wichtig: r.wichtig === 1 }));
 }
 
 export function erledigt(db, id) {

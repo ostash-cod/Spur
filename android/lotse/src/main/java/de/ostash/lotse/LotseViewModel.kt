@@ -33,6 +33,7 @@ data class Pending(
     val betreff: String = "",
     val matches: List<Contacts.Match> = emptyList(),
     val needContacts: Boolean = false,
+    val wichtig: Boolean = false,
 )
 
 class LotseViewModel(app: Application) : AndroidViewModel(app) {
@@ -246,7 +247,7 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
                 var spoken = r.text.ifBlank { "Dazu fällt mir gerade nichts ein." }
                 r.actions.firstOrNull { it.type in setOf("whatsapp", "mail", "anruf", "agent_auftrag", "notiz") }?.let { a ->
                     val kind = if (a.type == "agent_auftrag") "agent" else a.type
-                    val p = if (kind == "agent" || kind == "notiz") Pending(kind, a.kontakt, a.text) else prepare(kind, a.kontakt, a.text, a.betreff)
+                    val p = if (kind == "agent" || kind == "notiz") Pending(kind, a.kontakt, a.text, wichtig = a.wichtig) else prepare(kind, a.kontakt, a.text, a.betreff)
                     pending = p
                     spoken += followUp(p)
                     if (kind == "anruf") openCallIfSingle(p)
@@ -384,9 +385,9 @@ class LotseViewModel(app: Application) : AndroidViewModel(app) {
         pending = null
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { Api.notizSpeichern(ctx, p.text, p.kontakt) }
+                withContext(Dispatchers.IO) { Api.notizSpeichern(ctx, p.text, p.kontakt, p.wichtig) }
                 loadNotizen()
-                reply(if (p.kontakt.isNotBlank()) "Gemerkt. Ich erinnere dich ${Reminders.nice(p.kontakt)}." else "Gemerkt.")
+                reply(if (p.kontakt.isNotBlank()) "Gemerkt. Ich erinnere dich ${Reminders.nice(p.kontakt)}${if (p.wichtig) ", laut, weil es wichtig ist" else ""}." else "Gemerkt.")
             } catch (e: Exception) {
                 info = if (e is Api.ApiException) e.message else "Keine Verbindung zum Server."
             }

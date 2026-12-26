@@ -175,7 +175,7 @@ fun NotizenScreen(vm: LotseViewModel) {
                 Card(colors = CardDefaults.cardColors(containerColor = Karte), border = BorderStroke(1.dp, Anthrazit.copy(alpha = 0.12f)), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(n.text, fontSize = 20.sp)
-                        if (n.erinnerung.isNotBlank()) Text("Erinnerung: ${Reminders.nice(n.erinnerung)}", fontSize = 16.sp, color = Anthrazit.copy(alpha = 0.7f))
+                        if (n.erinnerung.isNotBlank()) Text("${if (n.wichtig) "Wichtig. " else ""}Erinnerung: ${Reminders.nice(n.erinnerung)}", fontSize = 16.sp, color = Anthrazit.copy(alpha = 0.7f))
                         Button(
                             onClick = { vm.notizErledigt(n) },
                             colors = ButtonDefaults.buttonColors(containerColor = Gelb, contentColor = Anthrazit),
@@ -183,6 +183,13 @@ fun NotizenScreen(vm: LotseViewModel) {
                     }
                 }
             }
+        }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        if (vm.notizen.any { it.erinnerung.isNotBlank() } && !Reminders.meldungenErlaubt(context)) {
+            Text(
+                "Meldungen für Lotse sind ausgeschaltet. So kann ich dich nicht erinnern. Bitte in den Android-Einstellungen bei Lotse einschalten.",
+                color = Color(0xFFB3261E), fontSize = 17.sp, modifier = Modifier.padding(vertical = 6.dp),
+            )
         }
         vm.info?.let { Text(it, color = Color(0xFFB3261E), fontSize = 17.sp, modifier = Modifier.padding(vertical = 6.dp)) }
     }
@@ -359,7 +366,7 @@ fun PendingCard(p: Pending, onAskContacts: () -> Unit, onOpen: (Contacts.Match?)
         "mail" -> "E-Mail an ${p.kontakt}"
         "anruf" -> "Anruf bei ${p.kontakt}"
         "agent" -> "Auftrag an ${agentName(p.kontakt)}"
-        "notiz" -> if (p.kontakt.isNotBlank()) "Notiz mit Erinnerung: ${Reminders.nice(p.kontakt)}" else "Notiz für dich"
+        "notiz" -> if (p.kontakt.isNotBlank()) "${if (p.wichtig) "WICHTIG. " else ""}Notiz mit Erinnerung: ${Reminders.nice(p.kontakt)}" else "Notiz für dich"
         else -> "WhatsApp an ${p.kontakt}"
     }
     val goLabel = when (p.kind) {

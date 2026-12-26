@@ -11,7 +11,7 @@ object Api {
     class ApiException(val code: Int, message: String) : Exception(message)
 
     /** Ein Vorschlag von Lotse, den die App erst nach Wladis „Gut“ ausführt. */
-    data class Action(val type: String, val kontakt: String, val text: String, val betreff: String = "")
+    data class Action(val type: String, val kontakt: String, val text: String, val betreff: String = "", val wichtig: Boolean = false)
 
     /** Ein Agent hat ein Ergebnis im Briefkasten abgelegt. */
     data class AgentDone(val id: Int, val name: String, val status: String)
@@ -32,7 +32,7 @@ object Api {
         val list = res.optJSONArray("actions") ?: JSONArray()
         for (i in 0 until list.length()) {
             val a = list.getJSONObject(i)
-            actions += Action(a.optString("type"), a.optString("kontakt"), a.optString("text"), a.optString("betreff"))
+            actions += Action(a.optString("type"), a.optString("kontakt"), a.optString("text"), a.optString("betreff"), a.optBoolean("wichtig"))
         }
         return Reply(res.optString("reply"), actions, res.optInt("percent", 0))
     }
@@ -43,17 +43,17 @@ object Api {
     }
 
     /** Eine Notiz an Wladi selbst. [erinnerung] ist Berlin-Zeit „JJJJ-MM-TTTHH:MM“ oder leer. */
-    data class Notiz(val id: Int, val text: String, val erinnerung: String)
+    data class Notiz(val id: Int, val text: String, val erinnerung: String, val wichtig: Boolean = false)
 
     /** Speichert eine Notiz. Nur nach Wladis „Gut“ aufrufen. */
-    fun notizSpeichern(ctx: Context, text: String, erinnerung: String): Int =
-        JSONObject(call(ctx, "POST", "/api/lotse/notizen", JSONObject().put("text", text).put("erinnerung", erinnerung.ifBlank { JSONObject.NULL }))).optInt("id")
+    fun notizSpeichern(ctx: Context, text: String, erinnerung: String, wichtig: Boolean = false): Int =
+        JSONObject(call(ctx, "POST", "/api/lotse/notizen", JSONObject().put("text", text).put("erinnerung", erinnerung.ifBlank { JSONObject.NULL }).put("wichtig", wichtig))).optInt("id")
 
     fun notizen(ctx: Context): List<Notiz> {
         val arr = JSONArray(call(ctx, "GET", "/api/lotse/notizen", null))
         return (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            Notiz(o.optInt("id"), o.optString("text"), if (o.isNull("erinnerung")) "" else o.optString("erinnerung"))
+            Notiz(o.optInt("id"), o.optString("text"), if (o.isNull("erinnerung")) "" else o.optString("erinnerung"), o.optBoolean("wichtig"))
         }
     }
 
