@@ -638,7 +638,7 @@ async function berichte(main) {
       h('label', { for: 'rb-kunde' }, 'Kunde'),
       customerSel,
       h('p', { class: 'hint', style: 'margin:4px 0 0' }, 'Kunde fehlt in der Liste? ', h('a', { href: '#/kunden' }, 'Unter „Kunden und Projekte“ anlegen oder aktivieren')),
-      h('p', { style: 'margin:8px 0 0' }, h('button', { class: 'small', type: 'button', onclick: () => shareDialog(Number(customerSel.value) || null).catch((e) => alert(e.message)) }, '📷 Fotos für den Bauherrn (Link)')),
+      h('p', { style: 'margin:8px 0 0' }, h('button', { class: 'small', type: 'button', onclick: () => shareDialog(Number(customerSel.value) || null).catch((e) => alert(e.message)) }, '📷 Fotos für den Bauherrn (Link)'), ' ', h('button', { class: 'small', type: 'button', onclick: () => sitePageDialog(Number(customerSel.value) || null).catch((e) => alert(e.message)) }, '🔗 Baustellen-Seite')),
       rateBox,
       h('label', { for: 'rb-typ' }, 'Zeitraum'),
       typeSel,
@@ -1059,6 +1059,7 @@ async function kunden(main) {
           },
           s.archived ? 'Wiederherstellen' : 'Archivieren',
         ),
+        s.kind === 'haendler' || s.system ? null : h('button', { class: 'small', type: 'button', onclick: () => sitePageDialog(null, s.id).catch((e) => alert(e.message)) }, '🔗 Baustellen-Seite'),
         h('button', { class: 'small danger', onclick: () => deleteWithConfirm(s.kind === 'haendler' ? 'Händler' : 'Baustelle', s, `/sites/${s.id}`) }, 'Löschen'),
       ),
     );
@@ -1876,6 +1877,82 @@ async function shareDialog(customerId) {
       h('button', { class: 'small danger', onclick: async (e) => { if (!confirm('Link sperren? Der Bauherr kann die Fotos dann nicht mehr öffnen.')) return; await api(`/shares/${x.id}`, { method: 'DELETE' }); e.target.closest('p').remove(); } }, 'Sperren')))) : null,
   );
   load();
+}
+
+// --- Baustellen-Seite: ein fester Link pro Baustelle. Der Kunde sieht nur Fotos, die hier auf die Seite gestellt wurden ---------
+async function sitePageDialog(customerId, siteId) {
+  const sites = await api('/sites?all=1');
+  const mine = sites.filter((s) => !s.system && s.kind !== 'haendler' && (!customerId || s.customer_id === customerId));
+  if (!mine.length) { openDialog(h('h2', {}, 'Baustellen-Seite'), h('p', {}, 'Bei diesem Kunden gibt es keine Baustelle.'), h('div', { class: 'actions' }, h('button', { onclick: () => $('dialog').close() }, 'Schließen'))); return; }
+  const siteSel = h('select', { id: 'bs-site', style: 'max-width:none' }, ...mine.map((s) => h('option', { value: s.id, selected: s.id === siteId }, `${s.name}${s.customer_name ? ' · ' + s.customer_name : ''}`)));
+  const body = h('div', {});
+  const err = h('p', { class: 'error' });
+  const photoDate = (p) => dmyShort(ymd(new Date(p.taken_at)));
+  // Erst laden, wenn das Foto ins Bild kommt: hier stehen alle Fotos der Baustelle.
+  const seen = new IntersectionObserver((list) => {
+    for (const e of list) {
+      if (!e.isIntersecting) continue;
+      seen.unobserve(e.target);
+      photoUrl(Number(e.target.dataset.id)).then((u) => { e.target.src = u; }).catch(() => {});
+    }
+  });
+  let seq = 0;
+  const run = async (fn) => { err.textContent = ''; try { await fn(); await load(); } catch (ex) { err.textContent = ex.message; } };
+
+  // Eine Gruppe Fotos mit Haken. actions: [Beschriftung, neuer Zustand, Hauptknopf?]
+  const group = (id, title, hint, photos, actions) => {
+    const items = photos.map((p) => ({ id: p.id, caption: `${photoDate(p)}, ${fmtTime(p.taken_at)} Uhr` }));
+    const tiles = photos.map((p, i) => h('div', { class: 'bs-foto' },
+      h('label', {}, h('input', { type: 'checkbox', value: p.id, onchange: () => count() }), h('img', { alt: 'Foto', 'data-id': p.id }), h('span', {}, photoDate(p))),
+      h('button', { class: 'small', type: 'button', onclick: () => photoViewer(items, i) }, 'Groß ansehen')));
+    const boxes = tiles.map((t) => t.querySelector('input'));
+    const all = h('button', { class: 'small', type: 'button', onclick: () => { const on = boxes.some((b) => !b.checked); for (const b of boxes) b.checked = on; count(); } });
+    const buttons = actions.map(([label, state, main]) => [label, h('button', { type: 'button', class: main ? 'primary' : '', onclick: () => run(() => api(`/site-pages/${siteSel.value}/photos`, { method: 'PUT', body: { photo_ids: boxes.filter((b) => b.checked).map((b) => Number(b.value)), state } })) })]);
+    const count = () => {
+      const n = boxes.filter((b) => b.checked).length;
+      all.textContent = n === boxes.length ? 'Alle Haken weg' : 'Alle anhaken';
+      for (const [label, b] of buttons) { b.disabled = !n; b.textContent = n ? `${label} (${n})` : label; }
+    };
+    count();
+    for (const t of tiles) seen.observe(t.querySelector('img'));
+    return h('section', { id }, h('h2', { style: 'margin:18px 0 4px' }, `${title} (${photos.length})`), h('p', { class: 'hint', style: 'margin:0' }, hint),
+      photos.length ? h('div', { class: 'bs-grid' }, ...tiles) : null,
+      photos.length ? h('div', { class: 'actions', style: 'flex-wrap:wrap' }, all, ...buttons.map(([, b]) => b)) : null);
+  };
+
+  const linkBox = (r) => {
+    const site = r.site.id;
+    if (!r.link) return h('div', {}, h('p', {}, 'Für diese Baustelle gibt es noch keinen gültigen Link.'), h('button', { class: 'primary', id: 'bs-link', onclick: () => run(() => api(`/site-pages/${site}/link`, { method: 'POST' })) }, 'Festen Link erstellen'));
+    const url = `${location.origin}/b/${r.link.token}`;
+    const text = `Guten Tag, hier finden Sie die Fotos von der Baustelle: ${url}\nDer Link bleibt gleich, neue Fotos kommen dort dazu. Viele Grüße`;
+    const link = h('input', { type: 'text', id: 'bs-url', readonly: true, value: url, 'aria-label': 'Fester Link', style: 'width:100%;max-width:none', onfocus: (e) => e.target.select() });
+    return h('div', {}, h('p', { style: 'margin-bottom:4px' }, h('strong', {}, 'Fester Link, ohne Ablauf. Spur schickt nichts selbst.')), link,
+      h('div', { class: 'actions', style: 'flex-wrap:wrap;align-items:center' },
+        h('button', { onclick: async (e) => { try { await navigator.clipboard.writeText(text); e.target.textContent = 'Kopiert'; } catch { link.select(); e.target.textContent = 'Bitte von Hand kopieren'; } } }, 'Nachricht kopieren'),
+        h('a', { href: `https://wa.me/?text=${encodeURIComponent(text)}`, target: '_blank', rel: 'noopener noreferrer' }, 'Mit WhatsApp schicken'),
+        h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Ansehen, was der Kunde sieht'),
+        h('button', { class: 'danger', id: 'bs-sperren', onclick: () => { if (confirm('Link sperren? Der Kunde kann die Seite dann sofort nicht mehr öffnen. Ein neuer Link hat eine andere Adresse.')) run(() => api(`/site-pages/${site}/link`, { method: 'DELETE' })); } }, 'Sperren')));
+  };
+
+  const load = async () => {
+    const my = ++seq;
+    const r = await api(`/site-pages/${siteSel.value}`);
+    if (my !== seq) return;
+    const of = (state) => r.photos.filter((p) => p.state === state);
+    const top = $('dialog').scrollTop;
+    seen.disconnect();
+    body.replaceChildren(linkBox(r),
+      group('bs-neu', 'Neu', of('neu').length ? 'Der Kunde sieht diese Fotos noch nicht. Anhaken und auf die Seite stellen.' : 'Keine neuen Fotos.', of('neu'), [['Auf die Seite stellen', 'an', true], ['Nicht zeigen', 'aus']]),
+      group('bs-an', 'Auf der Seite', of('an').length ? 'Diese Fotos sieht der Kunde.' : 'Der Kunde sieht noch keine Fotos.', of('an'), [['Von der Seite nehmen', 'aus']]),
+      of('aus').length ? group('bs-aus', 'Nicht auf der Seite', 'Ausgeblendet. Der Kunde sieht sie nicht.', of('aus'), [['Auf die Seite stellen', 'an']]) : '');
+    $('dialog').scrollTop = top;
+  };
+  siteSel.addEventListener('change', () => { body.replaceChildren(); run(async () => {}); });
+  const d = openDialog(
+    h('div', { class: 'actions bs-breit', style: 'justify-content:space-between;align-items:center;margin:0' }, h('h2', { style: 'margin:0' }, 'Baustellen-Seite für den Kunden'), h('button', { class: 'small', 'aria-label': 'Schließen', onclick: () => d.close() }, '✕')),
+    h('label', { for: 'bs-site', style: 'margin-top:12px' }, 'Baustelle'), siteSel, err, body,
+  );
+  run(async () => {});
 }
 
 // Welche Notiz gehört zu welchem Balken? Ohne Zeit („at“) zum ersten Balken der Baustelle am Tag,
@@ -2963,6 +3040,7 @@ async function kunde(main, idArg) {
       b.open_days.length ? h('button', { class: 'primary', onclick: () => (location.hash = `#/woche/${b.open_days[0].users[0].user_id}/${b.open_days[0].date}/${id}`) }, 'Prüfen (Wochenansicht)') : null,
       h('button', { class: 'small', onclick: openReport }, 'Bericht „Noch nicht abgerechnet“'),
       h('button', { class: 'small', onclick: () => shareDialog(id).catch((e) => alert(e.message)) }, '📷 Fotos für den Bauherrn'),
+      h('button', { class: 'small', type: 'button', onclick: () => sitePageDialog(id).catch((e) => alert(e.message)) }, '🔗 Baustellen-Seite'),
       h('button', { class: b.open_days.length ? 'small' : 'primary', onclick: markDialog }, 'Bis hier abgerechnet …'),
     ),
     history.length ? h('h2', { style: 'margin-top:18px' }, 'Bisher markiert') : null,

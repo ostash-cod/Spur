@@ -18,6 +18,7 @@ import { registerBillingRoutes } from './billing.js';
 import { registerReceiptRoutes } from './receipts.js';
 import { registerPayrollRoutes } from './payroll.js';
 import { registerExtraRoutes } from './extras.js';
+import { registerSitePageRoutes } from './sitepage.js';
 import { dateKey } from './report.js';
 import { snapshotDay, syncSheet, restoreDay, hasOriginal } from './daysync.js';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -678,6 +679,7 @@ export async function buildApp({ db, staticDir, logger = false, fetchImpl, apkDi
   registerClockodoRoutes(app, { db, requireAdmin });
   registerKmSheetRoutes(app, { db, requireAdmin });
   registerExtraRoutes(app, { db, requireAdmin, photoDir: PHOTO_DIR, fetchImpl });
+  registerSitePageRoutes(app, { db, requireAdmin, photoDir: PHOTO_DIR });
   registerAgentRoutes(app, { db, requireAdmin });
   registerLotseRoutes(app, { db, requireAdmin, fetchImpl, apkDir: APK_DIR });
   registerBillingRoutes(app, { db, requireAdmin });

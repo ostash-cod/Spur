@@ -7,15 +7,14 @@ import { touchWeek } from './weeksheets.js';
 import { dateKey, clock } from './report.js';
 import { getSettings, logChange } from './db.js';
 import { legFull, siteInfo } from './kmsheets.js';
+import { PHOTO_VIEWER, deDate, esc, photoTile, publicHeaders as open, publicPage as page, sitePhotos } from './sitepage.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const R5 = 5 * 60000;
 const r5 = (ms) => Math.round(ms / R5) * R5;
 const MARKS = new Set(['frei', 'urlaub', 'krank']);
 const MIN_TRAVEL_MS = 2 * 60000;
-const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const dayRange = (date) => [Date.parse(`${date}T00:00:00Z`) - 86400000, Date.parse(`${date}T00:00:00Z`) + 2 * 86400000];
-const deDate = (d) => d.split('-').reverse().join('.');
 
 export function registerExtraRoutes(app, { db, requireAdmin, photoDir, fetchImpl }) {
   db.exec(`CREATE TABLE IF NOT EXISTS day_marks (user_id INTEGER NOT NULL, date TEXT NOT NULL, kind TEXT NOT NULL, PRIMARY KEY (user_id, date));
@@ -129,11 +128,7 @@ export function registerExtraRoutes(app, { db, requireAdmin, photoDir, fetchImpl
   });
 
   // --- Foto-Link für den Bauherrn: nur ausgewählte Fotos einer Baustelle, läuft nach 14 Tagen ab ----
-  const candidates = (siteId, from, to) => db.prepare(
-    `SELECT p.id, p.taken_at FROM photos p WHERE p.taken_at >= ? AND p.taken_at < ? AND (p.site_id = ? OR (p.site_id IS NULL AND EXISTS (
-       SELECT 1 FROM segments s JOIN days d ON d.id = s.day_id WHERE d.user_id = p.user_id AND s.deleted_at IS NULL AND s.site_id = ? AND p.taken_at >= s.started_at AND p.taken_at < COALESCE(s.ended_at, d.ended_at, p.taken_at + 1))))
-     ORDER BY p.taken_at`,
-  ).all(from, to, siteId, siteId);
+  const candidates = (siteId, from, to) => sitePhotos(db, siteId, from, to);
 
   app.get('/api/shares/photos', { preHandler: requireAdmin }, async (req, reply) => {
     const siteId = Number(req.query.site_id);
@@ -163,8 +158,6 @@ export function registerExtraRoutes(app, { db, requireAdmin, photoDir, fetchImpl
 
   // Ohne Anmeldung erreichbar: nur wer den langen, zufälligen Link hat.
   const shareOf = (token) => db.prepare('SELECT * FROM photo_shares WHERE token = ? AND expires_at > ?').get(String(token), Date.now());
-  const page = (title, body) => `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)}</title><style>body{font-family:system-ui,sans-serif;margin:0;background:#f4f4f5;color:#1b1c1e}header{background:#F5C400;padding:16px}h1{margin:0;font-size:1.2rem}main{padding:12px;display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}figure{margin:0;background:#fff;border-radius:10px;overflow:hidden}img{width:100%;display:block}figcaption{padding:8px 10px;font-size:.9rem}p{padding:0 16px}</style></head><body>${body}</body></html>`;
-  const open = (reply) => reply.header('Referrer-Policy', 'no-referrer').header('X-Robots-Tag', 'noindex, nofollow');
   app.get('/f/:token', async (req, reply) => {
     const x = shareOf(req.params.token);
     open(reply).type('text/html; charset=utf-8');
@@ -173,8 +166,8 @@ export function registerExtraRoutes(app, { db, requireAdmin, photoDir, fetchImpl
     const company = getSettings(db).company?.name ?? '';
     const figs = JSON.parse(x.photo_ids).map((id) => db.prepare('SELECT id, taken_at FROM photos WHERE id = ?').get(id)).filter(Boolean)
       .sort((a, b) => a.taken_at - b.taken_at)
-      .map((p) => `<figure><a href="/f/${esc(x.token)}/${p.id}"><img loading="lazy" alt="Foto" src="/f/${esc(x.token)}/${p.id}"></a><figcaption>${deDate(dateKey(p.taken_at))}, ${clock(p.taken_at)} Uhr</figcaption></figure>`).join('');
-    return reply.send(page(`Fotos ${site}`, `<header><h1>Fotos: ${esc(site)}</h1><div>${esc(company)}</div></header><main>${figs}</main><p>Link gültig bis ${deDate(dateKey(x.expires_at))}.</p>`));
+      .map((p) => photoTile(`/f/${x.token}/${p.id}`, `${deDate(dateKey(p.taken_at))}, ${clock(p.taken_at)} Uhr`)).join('');
+    return reply.send(page(`Fotos ${site}`, `<header><h1>Fotos: ${esc(site)}</h1><div>${esc(company)}</div></header><main>${figs}</main><p>Link gültig bis ${deDate(dateKey(x.expires_at))}.</p>${PHOTO_VIEWER}`));
   });
   app.get('/f/:token/:id', async (req, reply) => {
     const x = shareOf(req.params.token);
