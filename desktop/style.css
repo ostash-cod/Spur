@@ -280,6 +280,8 @@ dialog select[size]:not([size="1"]) { display: block; width: 100%; }
 /* Baustellen-Seite: breites Fenster mit allen Fotos der Baustelle */
 dialog[open]:has(.bs-breit) { width: min(96vw, 1000px); }
 .bs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 8px 0; }
+/* Die Knöpfe stehen über den Fotos und bleiben beim Scrollen sichtbar. */
+.bs-leiste { position: sticky; top: -24px; z-index: 2; justify-content: flex-start; margin: 0 -4px; padding: 8px 4px; background: #fff; }
 .bs-foto { text-align: center; }
 .bs-foto label { display: block; margin: 0 0 4px; font-size: 0.8rem; cursor: pointer; position: relative; }
 .bs-foto img { display: block; width: 100%; height: 115px; object-fit: cover; border-radius: 6px; background: #eee; }

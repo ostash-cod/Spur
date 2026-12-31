@@ -1910,14 +1910,14 @@ async function sitePageDialog(customerId, siteId) {
     const buttons = actions.map(([label, state, main]) => [label, h('button', { type: 'button', class: main ? 'primary' : '', onclick: () => run(() => api(`/site-pages/${siteSel.value}/photos`, { method: 'PUT', body: { photo_ids: boxes.filter((b) => b.checked).map((b) => Number(b.value)), state } })) })]);
     const count = () => {
       const n = boxes.filter((b) => b.checked).length;
-      all.textContent = n === boxes.length ? 'Alle Haken weg' : 'Alle anhaken';
+      all.textContent = n === boxes.length ? 'Alle abwählen' : 'Alle auswählen';
       for (const [label, b] of buttons) { b.disabled = !n; b.textContent = n ? `${label} (${n})` : label; }
     };
     count();
     for (const t of tiles) seen.observe(t.querySelector('img'));
     return h('section', { id }, h('h2', { style: 'margin:18px 0 4px' }, `${title} (${photos.length})`), h('p', { class: 'hint', style: 'margin:0' }, hint),
-      photos.length ? h('div', { class: 'bs-grid' }, ...tiles) : null,
-      photos.length ? h('div', { class: 'actions', style: 'flex-wrap:wrap' }, all, ...buttons.map(([, b]) => b)) : null);
+      photos.length ? h('div', { class: 'actions bs-leiste' }, all, ...buttons.map(([, b]) => b)) : null,
+      photos.length ? h('div', { class: 'bs-grid' }, ...tiles) : null);
   };
 
   const linkBox = (r) => {
